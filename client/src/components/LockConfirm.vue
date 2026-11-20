@@ -3,9 +3,9 @@ const emit = defineEmits<{ confirm: []; cancel: [] }>()
 </script>
 
 <template>
-  <div class="overlay" @click.self="emit('cancel')">
-    <div class="dialog">
-      <h3>修改已锁定的条目？</h3>
+  <div class="dlg-overlay" @click.self="emit('cancel')">
+    <div class="dlg dlg-sm">
+      <div class="dlg-head"><h3 class="dlg-title">修改已锁定的条目？</h3></div>
       <p class="tip">
         该条目已锁定，用于防止误改。确认后本次编辑将临时解锁，
         修改会立即同步到其他设备；离开该条目后会自动重新锁定。
@@ -19,31 +19,8 @@ const emit = defineEmits<{ confirm: []; cancel: [] }>()
 </template>
 
 <style scoped>
-.overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(12, 14, 20, 0.45);
-  backdrop-filter: blur(2px);
-  display: grid;
-  place-items: center;
-  z-index: 80;
-  padding: 24px;
-}
 
-.dialog {
-  width: 100%;
-  max-width: 360px;
-  background: var(--bg-panel);
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  box-shadow: var(--shadow);
-  padding: 20px 22px;
-}
 
-h3 {
-  margin: 0 0 10px;
-  font-size: 15px;
-}
 
 .tip {
   font-size: 12.5px;

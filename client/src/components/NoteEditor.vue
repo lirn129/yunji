@@ -821,3 +821,27 @@ onBeforeUnmount(() => {
 }
 
 </style>
+
+@media (max-width: 900px) {
+  .editor-shell {
+    padding: 14px 16px 18px;
+  }
+
+  .title {
+    font-size: 24px;
+  }
+
+  .bar {
+    gap: 6px;
+    padding-bottom: 10px;
+    margin-bottom: 12px;
+  }
+
+  .bar-actions {
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-end;
+    padding-top: 8px;
+    border-top: 1px dashed var(--border);
+  }
+}

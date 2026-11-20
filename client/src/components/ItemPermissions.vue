@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { X } from 'lucide-vue-next'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api, errorMessage } from '../lib/api'
 import type { AclRule, ItemRow, OrgDetail } from '../lib/types'
@@ -121,12 +122,12 @@ async function save() {
 </script>
 
 <template>
-  <div class="overlay" @click.self="emit('close')">
-    <div class="dialog">
-      <header>
-        <h3>条目权限</h3>
-        <button class="close" @click="emit('close')">✕</button>
-      </header>
+  <div class="dlg-overlay" @click.self="emit('close')">
+    <div class="dlg dlg-md">
+      <div class="dlg-head">
+        <h3 class="dlg-title">条目权限</h3>
+        <button class="dlg-close" title="关闭" @click="emit('close')"><X :size="16" /></button>
+      </div>
 
       <p v-if="loading" class="hint">加载中…</p>
 
@@ -212,50 +213,11 @@ async function save() {
 </template>
 
 <style scoped>
-.overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(12, 14, 20, 0.45);
-  backdrop-filter: blur(2px);
-  display: grid;
-  place-items: center;
-  z-index: 60;
-  padding: 24px;
-}
 
-.dialog {
-  width: 100%;
-  max-width: 460px;
-  max-height: 86vh;
-  overflow: auto;
-  background: var(--bg-panel);
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  box-shadow: var(--shadow);
-  padding: 20px 22px 22px;
-}
 
-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 10px;
-}
 
-h3 {
-  margin: 0;
-  font-size: 16px;
-}
 
-.close {
-  color: var(--text-faint);
-  padding: 4px 6px;
-  border-radius: 6px;
-}
 
-.close:hover {
-  background: var(--bg-hover);
-}
 
 .tip {
   font-size: 12px;

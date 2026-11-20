@@ -6,7 +6,6 @@ import {
   EyeOff,
   FilePlus2,
   FileText,
-  Inbox,
   KeyRound,
   ListPlus,
   ListTodo,
@@ -32,6 +31,7 @@ import TodoEditor from './components/TodoEditor.vue'
 import Modal from './components/Modal.vue'
 import VirtualList from './components/VirtualList.vue'
 import UnlockPanel from './components/UnlockPanel.vue'
+import EmptyState from './components/EmptyState.vue'
 import BackupDialog from './components/BackupDialog.vue'
 
 const session = useSession()
@@ -577,7 +577,10 @@ async function logout() {
 
       <div class="todos-view">
         <div v-for="group in todoGroups" :key="group.key" class="todo-group">
-          <div class="group-label" :class="{ hot: group.key === 'overdue' }">{{ group.label }}</div>
+          <div class="group-label" :class="{ hot: group.key === 'overdue' }">
+            <span>{{ group.label }}</span>
+            <span class="group-count">{{ group.rows.length }}</span>
+          </div>
           <button
             v-for="todo in group.rows"
             :key="`${todo.itemId}:${todo.entry.id}`"
@@ -598,7 +601,12 @@ async function logout() {
             <span class="todo-due" :class="{ overdue: group.key === 'overdue' }">{{ dueLabel(todo) }}</span>
           </button>
         </div>
-        <p v-if="session.allTodos.length === 0" class="empty-hint">没有未完成的待办，清爽。</p>
+        <EmptyState
+          v-if="session.allTodos.length === 0"
+          variant="todos"
+          title="没有未完成的待办"
+          hint="在笔记里添加待办，或新建一个待办清单"
+        />
       </div>
     </section>
 
@@ -610,8 +618,9 @@ async function logout() {
       </header>
       <div class="todos-view">
         <div v-for="log in session.reminderLog" :key="log.id" class="reminder-row">
+          <span class="reminder-icon"><Bell :size="15" /></span>
           <div class="reminder-main">
-            <span class="reminder-text">⏰ {{ log.text || '待办到期' }}</span>
+            <span class="reminder-text">{{ log.text || '待办到期' }}</span>
             <span class="todo-meta">
               {{ log.orgName }} · {{ log.itemTitle || '待办清单' }} · 到期 {{ log.due.replace('T', ' ') }}
             </span>
@@ -622,7 +631,12 @@ async function logout() {
             <button class="mini" @click="session.snooze(log, 60)">+1 时</button>
           </div>
         </div>
-        <p v-if="session.reminderLog.length === 0" class="empty-hint">还没有提醒记录。</p>
+        <EmptyState
+          v-if="session.reminderLog.length === 0"
+          variant="reminders"
+          title="还没有提醒记录"
+          hint="待办到期后会出现在这里，可稍后再提醒"
+        />
       </div>
     </section>
 
@@ -669,14 +683,11 @@ async function logout() {
         <span v-if="query" class="search-count">{{ filteredItems.length }}/{{ session.items.length }}</span>
       </div>
 
-      <div v-if="session.items.length === 0" class="items empty-state">
-        <Inbox :size="28" />
-        <p>这里还没有内容</p>
-        <span>用上方按钮新建一条笔记或待办</span>
+      <div v-if="session.items.length === 0" class="items">
+        <EmptyState variant="inbox" title="这里还没有内容" hint="用上方按钮新建一条笔记或待办" />
       </div>
-      <div v-else-if="filteredItems.length === 0" class="items empty-state">
-        <Search :size="26" />
-        <p>没有匹配「{{ query }}」的内容</p>
+      <div v-else-if="filteredItems.length === 0" class="items">
+        <EmptyState variant="search" :title="`没有匹配「${query}」的内容`" hint="换个关键词，或清除标签筛选" />
       </div>
       <VirtualList v-else-if="virtualize" :count="filteredItems.length" :item-height="76" class="items">
         <template #default="{ start, end }">
@@ -2243,6 +2254,171 @@ h2 {
   border-color: var(--border);
 }
 
+
+/* ---------- 空状态 / 动效 / 移动端 ---------- */
+.group-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-panel);
+  backdrop-filter: blur(6px);
+}
+
+.group-count {
+  font-size: 10px;
+  color: var(--text-faint);
+  background: var(--bg-soft);
+  border-radius: 999px;
+  padding: 0 6px;
+  letter-spacing: 0;
+}
+
+.reminder-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.reminder-actions .mini {
+  border-radius: 999px;
+  padding: 3px 9px;
+  background: var(--bg-soft);
+  color: var(--text-soft);
+  font-size: 11px;
+}
+
+.reminder-actions .mini:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.item {
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    transform 0.15s ease;
+}
+
+.item:hover {
+  transform: translateY(-1px);
+}
+
+.item {
+  position: relative;
+}
+
+.item.active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 12px;
+  bottom: 12px;
+  width: 3px;
+  border-radius: 3px;
+  background: var(--accent);
+}
+
+.new-btn:active,
+.sync:active,
+.icon-btn:active {
+  transform: translateY(1px);
+}
+
+.list,
+.editor {
+  animation: view-in 0.2s ease-out;
+}
+
+@keyframes view-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+}
+
+.undo-bar {
+  animation: toast-in 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.toast {
+  animation: toast-in 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 10px);
+  }
+}
+
+@media (max-width: 900px) {
+  .brand-text,
+  .org-role,
+  .account-text,
+  .account-cog,
+  .section-label {
+    display: none;
+  }
+
+  .sidebar {
+    padding: 10px max(10px, env(safe-area-inset-left)) 10px max(10px, env(safe-area-inset-right));
+    gap: 6px;
+  }
+
+  .primary-nav {
+    flex-direction: row;
+  }
+
+  .nav-item {
+    padding: 8px 10px;
+  }
+
+  .nav-label {
+    display: none;
+  }
+
+  .org-avatar {
+    display: none;
+  }
+
+  .org {
+    padding: 8px 10px;
+  }
+
+  .org-actions button {
+    padding: 8px;
+    font-size: 0;
+  }
+
+  .org-actions button svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  .account {
+    padding: 6px;
+    border: none;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .list header {
+    padding-top: max(14px, env(safe-area-inset-top));
+  }
+
+  .item:hover {
+    transform: none;
+  }
+}
 @media (max-width: 900px) {
   .shell {
     grid-template-columns: 1fr;

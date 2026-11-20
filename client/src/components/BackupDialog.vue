@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { X } from 'lucide-vue-next'
 import { ref } from 'vue'
 import { errorMessage } from '../lib/api'
 import { readPortableBackup } from '../lib/export'
@@ -78,12 +79,12 @@ async function runImport() {
 </script>
 
 <template>
-  <div class="overlay" @click.self="emit('close')">
-    <div class="dialog">
-      <header>
-        <h3>{{ props.mode === 'export' ? '备份整个组织' : '从备份恢复组织' }}</h3>
-        <button class="close" @click="emit('close')">✕</button>
-      </header>
+  <div class="dlg-overlay" @click.self="emit('close')">
+    <div class="dlg dlg-md">
+      <div class="dlg-head">
+        <h3 class="dlg-title">{{ props.mode === 'export' ? '备份整个组织' : '从备份恢复组织' }}</h3>
+        <button class="dlg-close" title="关闭" @click="emit('close')"><X :size="16" /></button>
+      </div>
 
       <template v-if="props.mode === 'export'">
         <p class="tip">
@@ -126,48 +127,11 @@ async function runImport() {
 </template>
 
 <style scoped>
-.overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(12, 14, 20, 0.45);
-  backdrop-filter: blur(2px);
-  display: grid;
-  place-items: center;
-  z-index: 70;
-  padding: 24px;
-}
 
-.dialog {
-  width: 100%;
-  max-width: 430px;
-  background: var(--bg-panel);
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  box-shadow: var(--shadow);
-  padding: 20px 22px 22px;
-}
 
-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 8px;
-}
 
-h3 {
-  margin: 0;
-  font-size: 16px;
-}
 
-.close {
-  color: var(--text-faint);
-  padding: 4px 6px;
-  border-radius: 6px;
-}
 
-.close:hover {
-  background: var(--bg-hover);
-}
 
 .tip {
   font-size: 12px;
