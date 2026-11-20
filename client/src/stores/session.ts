@@ -452,7 +452,7 @@ export const useSession = defineStore('session', {
           updated_at: new Date().toISOString(),
         },
       })
-      await this.loadAllTodos()
+      this.reindexItem({ ...item, payload: JSON.stringify(payload) })
       if (todo.orgId === this.currentOrgId) await this.reloadItems()
     },
 
@@ -605,10 +605,41 @@ export const useSession = defineStore('session', {
       this.view = 'org'
     },
 
+    /** 增量维护待办索引：只重算发生变化的这一条，不扫全库。 */
+    reindexItem(item: ItemRow) {
+      const org = this.orgs.find((o) => o.org_id === item.org_id)
+      this.allTodos = this.allTodos.filter((t) => !(t.orgId === item.org_id && t.itemId === item.item_id))
+      if (item.deleted || item.item_type !== 'todo' || !org) return
+
+      try {
+        const payload = JSON.parse(item.payload) as TodoPayload
+        for (const entry of payload.items ?? []) {
+          if (entry.done) continue
+          const dueTs = parseDue(entry.due)
+          this.allTodos.push({
+            orgId: item.org_id,
+            orgName: org.name,
+            itemId: item.item_id,
+            itemTitle: payload.title ?? '',
+            entry,
+            dueTs,
+            overdue: dueTs !== null && dueTs <= Date.now(),
+          })
+        }
+        this.allTodos.sort(
+          (a, b) => (a.dueTs ?? Number.MAX_SAFE_INTEGER) - (b.dueTs ?? Number.MAX_SAFE_INTEGER),
+        )
+        lastTodoRefresh = Date.now()
+      } catch {
+        // 损坏的 payload 不进索引
+      }
+    },
+
     async saveItem(item: ItemRow) {
       await invoke('item_save', { item })
       const index = this.items.findIndex((i) => i.item_id === item.item_id)
       if (index >= 0) this.items[index] = item
+      this.reindexItem(item)
     },
 
     async deleteItem(itemId: string) {
@@ -618,7 +649,7 @@ export const useSession = defineStore('session', {
       await invoke('item_save', { item: tombstone })
       this.items = this.items.filter((i) => i.item_id !== itemId)
       this.selectedItemId = this.items[0]?.item_id ?? ''
-      void this.loadAllTodos()
+      this.reindexItem(tombstone)
 
       this.undoTarget = tombstone
       window.clearTimeout(undoTimer)
@@ -639,7 +670,7 @@ export const useSession = defineStore('session', {
       await invoke('item_save', { item: row })
       await this.reloadItems()
       await this.loadDeleted()
-      await this.loadAllTodos()
+      this.reindexItem(row)
     },
 
     async loadDeleted() {
