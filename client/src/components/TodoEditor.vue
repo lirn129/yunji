@@ -6,12 +6,22 @@ import { useSession } from '../stores/session'
 const props = defineProps<{ item: ItemRow }>()
 const session = useSession()
 
+/** datetime-local 需要 "YYYY-MM-DDTHH:mm"；旧数据可能只有日期。 */
+function normalizeDue(due?: string | null): string {
+  if (!due) return ''
+  return /^\d{4}-\d{2}-\d{2}$/.test(due) ? `${due}T09:00` : due
+}
+
 function parse(payload: string): TodoPayload {
   try {
     const parsed = JSON.parse(payload) as TodoPayload
-    return { title: parsed.title ?? '', items: parsed.items ?? [] }
+    return {
+      title: parsed.title ?? '',
+      items: (parsed.items ?? []).map((entry) => ({ ...entry, due: normalizeDue(entry.due) })),
+      pinned: parsed.pinned ?? false,
+    }
   } catch {
-    return { title: '', items: [] }
+    return { title: '', items: [], pinned: false }
   }
 }
 
@@ -21,6 +31,17 @@ const confirming = ref(false)
 let timer: number | undefined
 
 const remaining = computed(() => draft.items.filter((i) => !i.done).length)
+
+function isOverdue(entry: { done: boolean; due?: string | null }): boolean {
+  if (entry.done || !entry.due) return false
+  const ts = new Date(entry.due).getTime()
+  return !Number.isNaN(ts) && ts <= Date.now()
+}
+
+function togglePin() {
+  draft.pinned = !draft.pinned
+  scheduleSave()
+}
 
 function scheduleSave() {
   saved.value = false
@@ -76,16 +97,24 @@ onBeforeUnmount(() => {
       <span class="kind">待办</span>
       <span class="state">{{ saved ? '已保存' : '编辑中…' }}</span>
       <span class="count">剩余 {{ remaining }} / {{ draft.items.length }}</span>
+      <button class="pin-toggle" :class="{ on: draft.pinned }" @click="togglePin">
+        {{ draft.pinned ? '📌 已置顶' : '📌 置顶' }}
+      </button>
       <button class="danger" @click="remove">{{ confirming ? '确认删除？' : '删除' }}</button>
     </header>
 
     <input v-model="draft.title" class="title" placeholder="待办清单标题" @input="scheduleSave" />
 
     <div class="todos">
-      <div v-for="entry in draft.items" :key="entry.id" class="todo" :class="{ done: entry.done }">
+      <div
+        v-for="entry in draft.items"
+        :key="entry.id"
+        class="todo"
+        :class="{ done: entry.done, overdue: isOverdue(entry) }"
+      >
         <input type="checkbox" :checked="entry.done" @change="toggle(entry)" />
         <input v-model="entry.text" class="todo-text" placeholder="要做的事…" @input="scheduleSave" />
-        <input v-model="entry.due" type="date" class="due" @change="scheduleSave" />
+        <input v-model="entry.due" type="datetime-local" class="due" @change="scheduleSave" />
         <button class="remove" @click="removeItem(entry.id)">✕</button>
       </div>
       <button class="add" @click="addItem">＋ 添加一项</button>
@@ -123,8 +152,21 @@ onBeforeUnmount(() => {
   font-size: 12px;
 }
 
-.danger {
+.pin-toggle {
   margin-left: auto;
+  font-size: 12px;
+  color: var(--text-faint);
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+
+.pin-toggle.on {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.danger {
+  margin-left: 4px;
   color: var(--danger);
   font-size: 12px;
   padding: 4px 8px;
@@ -181,6 +223,14 @@ onBeforeUnmount(() => {
 .done .todo-text {
   text-decoration: line-through;
   color: var(--text-faint);
+}
+
+.todo.overdue .todo-text {
+  color: #dc2626;
+}
+
+.todo.overdue .due {
+  color: #dc2626;
 }
 
 .due {

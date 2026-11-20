@@ -16,4 +16,9 @@
     <ProjectReference Include="..\Knot.Data\Knot.Data.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- 本地开发配置含数据库口令，禁止进入发布产物 -->
+    <Content Update="appsettings.Development.json" CopyToPublishDirectory="Never" />
+  </ItemGroup>
+
 </Project>

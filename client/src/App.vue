@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useSession } from './stores/session'
 import { api, errorMessage, serverUrl, setServerUrl } from './lib/api'
-import type { ItemRow, OrgDetail } from './lib/types'
+import type { InviteRow, ItemRow, OrgDetail, TodoView } from './lib/types'
 import SetupView from './components/SetupView.vue'
 import NoteEditor from './components/NoteEditor.vue'
 import TodoEditor from './components/TodoEditor.vue'
@@ -19,6 +19,7 @@ const showJoin = ref(false)
 const showInvite = ref(false)
 const showSettings = ref(false)
 const showMembers = ref(false)
+const showOrgSettings = ref(false)
 
 const query = ref('')
 const orgName = ref('')
@@ -30,6 +31,12 @@ const busy = ref(false)
 const modalError = ref('')
 const serverInput = ref(serverUrl())
 const members = ref<OrgDetail['members']>([])
+const invites = ref<InviteRow[]>([])
+const tab = ref<'members' | 'invites'>('members')
+const renameInput = ref('')
+const devices = ref<Array<{ id: string; name: string; platform: string; lastSeenAt: string; revoked: boolean }>>([])
+const confirmLeave = ref(false)
+const confirmDelete = ref(false)
 const toast = ref('')
 
 const accountLabel = computed(() => {
@@ -41,6 +48,8 @@ const canManage = computed(() => {
   const role = session.currentOrg?.role ?? ''
   return role === 'owner' || role === 'admin'
 })
+
+const isOwner = computed(() => session.currentOrg?.role === 'owner')
 
 function flash(message: string) {
   toast.value = message
@@ -58,48 +67,48 @@ async function copy(text: string, message = '已复制') {
   }
 }
 
-function titleOf(item: ItemRow): string {
+function parsePayload(item: ItemRow): Record<string, unknown> {
   try {
-    const parsed = JSON.parse(item.payload) as { title?: string }
-    return parsed.title?.trim() || '未命名'
+    return JSON.parse(item.payload) as Record<string, unknown>
   } catch {
-    return '未命名'
+    return {}
   }
 }
 
+function titleOf(item: ItemRow): string {
+  const title = parsePayload(item).title
+  return typeof title === 'string' && title.trim() ? title : '未命名'
+}
+
+function isPinned(item: ItemRow): boolean {
+  return parsePayload(item).pinned === true
+}
+
 function searchable(item: ItemRow): string {
-  try {
-    const parsed = JSON.parse(item.payload) as {
-      title?: string
-      body?: string
-      items?: Array<{ text: string }>
-    }
-    return [parsed.title ?? '', parsed.body ?? '', ...(parsed.items ?? []).map((i) => i.text)]
-      .join(' ')
-      .toLowerCase()
-  } catch {
-    return ''
+  const parsed = parsePayload(item) as {
+    title?: string
+    body?: string
+    items?: Array<{ text: string }>
   }
+  return [parsed.title ?? '', parsed.body ?? '', ...(parsed.items ?? []).map((i) => i.text)]
+    .join(' ')
+    .toLowerCase()
 }
 
 const filteredItems = computed(() => {
   const q = query.value.trim().toLowerCase()
-  if (!q) return session.items
-  return session.items.filter((item) => searchable(item).includes(q))
+  if (!q) return session.sortedItems
+  return session.sortedItems.filter((item) => searchable(item).includes(q))
 })
 
 function previewOf(item: ItemRow): string {
-  try {
-    const parsed = JSON.parse(item.payload) as { body?: string; items?: Array<{ text: string; done: boolean }> }
-    if (item.item_type === 'todo') {
-      const list = parsed.items ?? []
-      const left = list.filter((i) => !i.done).length
-      return list.length === 0 ? '空清单' : `剩余 ${left} / 共 ${list.length}`
-    }
-    return (parsed.body ?? '').replace(/\s+/g, ' ').slice(0, 60) || '空白笔记'
-  } catch {
-    return ''
+  const parsed = parsePayload(item) as { body?: string; items?: Array<{ text: string; done: boolean }> }
+  if (item.item_type === 'todo') {
+    const list = parsed.items ?? []
+    const left = list.filter((i) => !i.done).length
+    return list.length === 0 ? '空清单' : `剩余 ${left} / 共 ${list.length}`
   }
+  return (parsed.body ?? '').replace(/\s+/g, ' ').slice(0, 60) || '空白笔记'
 }
 
 function shortDate(iso: string): string {
@@ -110,6 +119,35 @@ function shortDate(iso: string): string {
     ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     : date.toLocaleDateString()
 }
+
+function dueLabel(todo: TodoView): string {
+  if (todo.dueTs === null) return '无日期'
+  const date = new Date(todo.dueTs)
+  return `${date.toLocaleDateString()} ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+}
+
+const todoGroups = computed(() => {
+  const now = Date.now()
+  const start = new Date()
+  start.setHours(0, 0, 0, 0)
+  const startToday = start.getTime()
+  const endToday = startToday + 24 * 3600 * 1000
+
+  const groups: Array<{ key: string; label: string; rows: TodoView[] }> = [
+    { key: 'overdue', label: '已逾期', rows: [] },
+    { key: 'today', label: '今天', rows: [] },
+    { key: 'later', label: '以后', rows: [] },
+    { key: 'none', label: '无日期', rows: [] },
+  ]
+
+  for (const todo of session.allTodos) {
+    if (todo.dueTs === null) groups[3].rows.push(todo)
+    else if (todo.dueTs <= now) groups[0].rows.push(todo)
+    else if (todo.dueTs < endToday) groups[1].rows.push(todo)
+    else groups[2].rows.push(todo)
+  }
+  return groups.filter((group) => group.rows.length > 0)
+})
 
 async function createOrg() {
   if (!orgName.value.trim()) return
@@ -146,6 +184,7 @@ async function createInvite() {
   modalError.value = ''
   try {
     inviteText.value = await session.createInvite(inviteUses.value, inviteHours.value)
+    if (showMembers.value) await loadInvites()
   } catch (error) {
     modalError.value = errorMessage(error)
   } finally {
@@ -153,13 +192,131 @@ async function createInvite() {
   }
 }
 
-async function openMembers() {
-  showMembers.value = true
-  members.value = []
+async function loadMembers() {
   modalError.value = ''
   try {
     const res = await api.orgDetail(session.currentOrgId)
     members.value = res.data.members
+  } catch (error) {
+    modalError.value = errorMessage(error)
+  }
+}
+
+async function loadInvites() {
+  try {
+    const res = await api.listInvites(session.currentOrgId)
+    invites.value = res.data
+  } catch (error) {
+    modalError.value = errorMessage(error)
+  }
+}
+
+async function openMembers() {
+  showMembers.value = true
+  tab.value = 'members'
+  members.value = []
+  invites.value = []
+  await Promise.all([loadMembers(), loadInvites()])
+}
+
+async function openOrgSettings() {
+  showOrgSettings.value = true
+  renameInput.value = session.currentOrg?.name ?? ''
+  confirmLeave.value = false
+  confirmDelete.value = false
+  modalError.value = ''
+}
+
+async function saveRename() {
+  const name = renameInput.value.trim()
+  if (!name) return
+  busy.value = true
+  modalError.value = ''
+  try {
+    await session.renameOrg(name)
+    flash('组织名称已更新')
+    showOrgSettings.value = false
+  } catch (error) {
+    modalError.value = errorMessage(error)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function removeMember(accountId: string) {
+  modalError.value = ''
+  try {
+    await session.removeMember(accountId)
+    await loadMembers()
+    flash('已移除成员')
+  } catch (error) {
+    modalError.value = errorMessage(error)
+  }
+}
+
+async function revokeInvite(inviteId: string) {
+  modalError.value = ''
+  try {
+    await session.revokeInvite(inviteId)
+    await loadInvites()
+    flash('邀请已撤销')
+  } catch (error) {
+    modalError.value = errorMessage(error)
+  }
+}
+
+async function leaveOrg() {
+  if (!confirmLeave.value) {
+    confirmLeave.value = true
+    return
+  }
+  busy.value = true
+  try {
+    await session.leaveOrg()
+    showOrgSettings.value = false
+    flash('已退出组织')
+  } catch (error) {
+    modalError.value = errorMessage(error)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function deleteOrg() {
+  if (!confirmDelete.value) {
+    confirmDelete.value = true
+    return
+  }
+  busy.value = true
+  try {
+    await session.deleteOrg()
+    showOrgSettings.value = false
+    flash('组织已删除')
+  } catch (error) {
+    modalError.value = errorMessage(error)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function openSettings() {
+  showSettings.value = true
+  modalError.value = ''
+  devices.value = []
+  try {
+    const res = await api.me()
+    devices.value = res.data.devices as typeof devices.value
+  } catch (error) {
+    modalError.value = errorMessage(error)
+  }
+}
+
+async function revokeDevice(deviceId: string) {
+  modalError.value = ''
+  try {
+    await api.revokeDevice(deviceId)
+    devices.value = devices.value.map((d) => (d.id === deviceId ? { ...d, revoked: true } : d))
+    flash('设备已撤销')
   } catch (error) {
     modalError.value = errorMessage(error)
   }
@@ -196,13 +353,24 @@ async function logout() {
         <span>Knot</span>
       </div>
 
+      <button
+        class="nav-todos"
+        :class="{ active: session.view === 'todos' }"
+        @click="session.setView('todos')"
+      >
+        <span>☑ 我的待办</span>
+        <span v-if="session.openTodoCount" class="nav-count" :class="{ hot: session.overdueCount > 0 }">
+          {{ session.openTodoCount }}
+        </span>
+      </button>
+
       <div class="section-label">组织</div>
       <nav class="orgs">
         <button
           v-for="org in session.orgs"
           :key="org.org_id"
           class="org"
-          :class="{ active: org.org_id === session.currentOrgId }"
+          :class="{ active: session.view === 'org' && org.org_id === session.currentOrgId }"
           @click="session.selectOrg(org.org_id)"
         >
           <span class="org-name">{{ org.name }}</span>
@@ -218,7 +386,7 @@ async function logout() {
 
       <div class="spacer" />
 
-      <button class="account" @click="showSettings = true">
+      <button class="account" @click="openSettings">
         <span class="avatar">{{ accountLabel.slice(0, 1).toUpperCase() }}</span>
         <span class="account-text">
           <span class="account-name">我的身份</span>
@@ -227,12 +395,48 @@ async function logout() {
       </button>
     </aside>
 
-    <section class="list">
+    <!-- 我的待办 -->
+    <section v-if="session.view === 'todos'" class="list">
+      <header>
+        <h2>我的待办</h2>
+        <span class="head-count">{{ session.openTodoCount }} 项</span>
+      </header>
+
+      <div class="todos-view">
+        <div v-for="group in todoGroups" :key="group.key" class="todo-group">
+          <div class="group-label" :class="{ hot: group.key === 'overdue' }">{{ group.label }}</div>
+          <button
+            v-for="todo in group.rows"
+            :key="`${todo.itemId}:${todo.entry.id}`"
+            class="todo-row"
+            @click="session.openTodo(todo.orgId, todo.itemId)"
+          >
+            <input
+              type="checkbox"
+              :checked="todo.entry.done"
+              @click.stop="session.toggleTodoEntry(todo)"
+            />
+            <span class="todo-main">
+              <span class="todo-text" :class="{ overdue: group.key === 'overdue' }">
+                {{ todo.entry.text || '（未命名待办）' }}
+              </span>
+              <span class="todo-meta">{{ todo.orgName }} · {{ todo.itemTitle || '待办清单' }}</span>
+            </span>
+            <span class="todo-due" :class="{ overdue: group.key === 'overdue' }">{{ dueLabel(todo) }}</span>
+          </button>
+        </div>
+        <p v-if="session.allTodos.length === 0" class="empty-hint">没有未完成的待办，清爽。</p>
+      </div>
+    </section>
+
+    <!-- 组织内容 -->
+    <section v-else class="list">
       <header>
         <h2>{{ session.currentOrg?.name ?? '未选择组织' }}</h2>
         <div class="list-actions">
           <button class="ghost" :disabled="!canManage" @click="showInvite = true">邀请</button>
           <button class="ghost" @click="openMembers">成员</button>
+          <button class="ghost" title="组织设置" @click="openOrgSettings">⚙</button>
         </div>
       </header>
 
@@ -256,7 +460,9 @@ async function logout() {
         >
           <span class="item-icon">{{ item.item_type === 'todo' ? '☑' : '✎' }}</span>
           <span class="item-main">
-            <span class="item-title">{{ titleOf(item) }}</span>
+            <span class="item-title">
+              <span v-if="isPinned(item)" class="pin">📌</span>{{ titleOf(item) }}
+            </span>
             <span class="item-preview">{{ previewOf(item) }}</span>
           </span>
           <span class="item-meta">
@@ -289,7 +495,7 @@ async function logout() {
         :item="session.selectedItem"
       />
       <div v-else class="empty-editor">
-        <p>选择左侧记录，或新建一条</p>
+        <p>{{ session.view === 'todos' ? '从左侧选择一条待办' : '选择左侧记录，或新建一条' }}</p>
       </div>
     </main>
   </div>
@@ -335,8 +541,13 @@ async function logout() {
     <p v-if="modalError" class="error">{{ modalError }}</p>
   </Modal>
 
-  <Modal v-if="showMembers" title="成员" @close="showMembers = false">
-    <ul class="members">
+  <Modal v-if="showMembers" title="成员与邀请" @close="showMembers = false">
+    <div class="tabs">
+      <button :class="{ active: tab === 'members' }" @click="tab = 'members'">成员 {{ members.length }}</button>
+      <button :class="{ active: tab === 'invites' }" @click="tab = 'invites'">邀请 {{ invites.length }}</button>
+    </div>
+
+    <ul v-if="tab === 'members'" class="members">
       <li v-for="m in members" :key="m.accountId">
         <span class="avatar small">{{ (m.displayName || m.accountId).slice(0, 1).toUpperCase() }}</span>
         <span class="member-main">
@@ -344,8 +555,50 @@ async function logout() {
           <span class="mono">{{ m.accountId.slice(0, 6) }}…{{ m.accountId.slice(-4) }}</span>
         </span>
         <span class="role-pill">{{ m.role === 'owner' ? '创建者' : m.role === 'admin' ? '管理员' : '成员' }}</span>
+        <button
+          v-if="canManage && m.role !== 'owner' && m.accountId !== session.identity?.account_id"
+          class="mini danger"
+          @click="removeMember(m.accountId)"
+        >
+          移除
+        </button>
       </li>
     </ul>
+
+    <ul v-else class="members">
+      <li v-for="invite in invites" :key="invite.inviteId">
+        <span class="member-main">
+          <span>{{ invite.label || '邀请串' }}</span>
+          <span class="mono">
+            {{ invite.uses }}/{{ invite.maxUses }} 次 · {{ new Date(invite.expiresAt).toLocaleDateString() }}
+            <template v-if="invite.revoked"> · 已撤销</template>
+          </span>
+        </span>
+        <button v-if="!invite.revoked" class="mini danger" @click="revokeInvite(invite.inviteId)">撤销</button>
+      </li>
+      <p v-if="invites.length === 0" class="empty-hint">还没有邀请记录</p>
+    </ul>
+
+    <p v-if="modalError" class="error">{{ modalError }}</p>
+  </Modal>
+
+  <Modal v-if="showOrgSettings" title="组织设置" @close="showOrgSettings = false">
+    <label class="field-label">组织名称</label>
+    <input v-model="renameInput" class="field" :disabled="!canManage" />
+    <button class="submit" :disabled="busy || !canManage" @click="saveRename">保存名称</button>
+
+    <div class="divider" />
+
+    <button v-if="!isOwner" class="submit secondary" :disabled="busy" @click="leaveOrg">
+      {{ confirmLeave ? '再次点击确认退出' : '退出组织' }}
+    </button>
+    <button v-else class="submit danger-ghost" :disabled="busy" @click="deleteOrg">
+      {{ confirmDelete ? '再次点击确认删除' : '删除组织' }}
+    </button>
+    <p class="tip">
+      {{ isOwner ? '删除后本机数据会被清除，其他成员需要重新建立组织。' : '退出后本机将删除该组织的密钥与缓存。' }}
+    </p>
+
     <p v-if="modalError" class="error">{{ modalError }}</p>
   </Modal>
 
@@ -364,8 +617,23 @@ async function logout() {
     </div>
 
     <div class="divider" />
+
+    <label class="field-label">已登录设备</label>
+    <ul class="members">
+      <li v-for="device in devices" :key="device.id">
+        <span class="member-main">
+          <span>{{ device.name }}</span>
+          <span class="mono">{{ device.platform }} · {{ new Date(device.lastSeenAt).toLocaleString() }}</span>
+        </span>
+        <button v-if="!device.revoked" class="mini danger" @click="revokeDevice(device.id)">撤销</button>
+        <span v-else class="role-pill">已撤销</span>
+      </li>
+    </ul>
+
+    <div class="divider" />
     <button class="submit danger-ghost" @click="logout">退出并清除本机身份</button>
     <p class="tip">退出只删除本机身份文件，笔记仍加密保存在本地数据库。</p>
+    <p v-if="modalError" class="error">{{ modalError }}</p>
   </Modal>
 
   <div v-if="toast" class="toast">{{ toast }}</div>
@@ -388,7 +656,7 @@ async function logout() {
 .sidebar {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
   padding: 16px 12px;
   background: var(--bg-soft);
   border-right: 1px solid var(--border);
@@ -399,7 +667,7 @@ async function logout() {
   align-items: center;
   gap: 8px;
   font-weight: 700;
-  padding: 2px 6px 6px;
+  padding: 2px 6px 2px;
 }
 
 .mark {
@@ -411,6 +679,48 @@ async function logout() {
   display: grid;
   place-items: center;
   font-size: 13px;
+}
+
+.nav-todos {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--text-soft);
+}
+
+.nav-todos:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.nav-todos.active {
+  background: var(--bg-panel);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+
+.nav-count {
+  font-size: 11px;
+  background: var(--bg-hover);
+  color: var(--text-soft);
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+
+.nav-count.hot {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+@media (prefers-color-scheme: dark) {
+  .nav-count.hot {
+    background: #451a1a;
+    color: #fca5a5;
+  }
 }
 
 .section-label {
@@ -545,6 +855,11 @@ h2 {
   white-space: nowrap;
 }
 
+.head-count {
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
 .list-actions {
   display: flex;
   gap: 2px;
@@ -652,6 +967,11 @@ h2 {
   white-space: nowrap;
 }
 
+.pin {
+  font-size: 10px;
+  margin-right: 4px;
+}
+
 .item-preview {
   display: block;
   font-size: 12px;
@@ -677,6 +997,82 @@ h2 {
   border-radius: 50%;
   background: var(--accent);
   display: inline-block;
+}
+
+.todos-view {
+  flex: 1;
+  overflow: auto;
+  padding: 4px 10px 16px;
+}
+
+.todo-group {
+  margin-bottom: 12px;
+}
+
+.group-label {
+  font-size: 11px;
+  letter-spacing: 0.5px;
+  color: var(--text-faint);
+  padding: 6px 6px 4px;
+}
+
+.group-label.hot {
+  color: #dc2626;
+}
+
+.todo-row {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 8px 8px;
+  border-radius: 8px;
+  text-align: left;
+}
+
+.todo-row:hover {
+  background: var(--bg-soft);
+}
+
+.todo-row input[type='checkbox'] {
+  margin-top: 3px;
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+}
+
+.todo-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.todo-text {
+  display: block;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.todo-text.overdue {
+  color: #dc2626;
+}
+
+.todo-meta {
+  display: block;
+  font-size: 11px;
+  color: var(--text-faint);
+  margin-top: 2px;
+}
+
+.todo-due {
+  font-size: 11px;
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+
+.todo-due.overdue {
+  color: #dc2626;
 }
 
 .list footer {
@@ -816,6 +1212,29 @@ h2 {
   margin: 18px 0 4px;
 }
 
+.tabs {
+  display: flex;
+  gap: 4px;
+  background: var(--bg-soft);
+  border-radius: 9px;
+  padding: 3px;
+  margin-bottom: 10px;
+}
+
+.tabs button {
+  flex: 1;
+  padding: 7px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  color: var(--text-soft);
+}
+
+.tabs button.active {
+  background: var(--bg-panel);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+
 .members {
   list-style: none;
   margin: 0;
@@ -851,6 +1270,23 @@ h2 {
   background: var(--bg-soft);
   padding: 2px 8px;
   border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.mini {
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  color: var(--text-soft);
+  flex-shrink: 0;
+}
+
+.mini:hover {
+  background: var(--bg-hover);
+}
+
+.mini.danger {
+  color: var(--danger);
 }
 
 .toast {
@@ -899,8 +1335,14 @@ h2 {
     white-space: nowrap;
   }
 
+  .nav-todos,
   .org-actions {
     flex-direction: row;
+    white-space: nowrap;
+  }
+
+  .nav-todos {
+    padding: 7px 10px;
   }
 
   .list {

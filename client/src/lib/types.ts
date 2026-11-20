@@ -45,11 +45,13 @@ export interface NotePayload {
   body: string
   tags: string[]
   attachments?: Attachment[]
+  pinned?: boolean
 }
 
 export interface TodoPayload {
   title: string
   items: TodoEntry[]
+  pinned?: boolean
 }
 
 export type Payload = NotePayload | TodoPayload
@@ -80,4 +82,26 @@ export interface OrgDetail {
     joinedAt: string
     deviceCount: number
   }>
+}
+
+
+/** 「我的待办」聚合视图中的一行 */
+export interface TodoView {
+  orgId: string
+  orgName: string
+  itemId: string
+  itemTitle: string
+  entry: TodoEntry
+  dueTs: number | null
+  overdue: boolean
+}
+
+export interface InviteRow {
+  inviteId: string
+  label: string | null
+  maxUses: number
+  uses: number
+  expiresAt: string
+  revoked: boolean
+  createdAt?: string
 }

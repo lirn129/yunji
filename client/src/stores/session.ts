@@ -2,8 +2,9 @@ import { defineStore } from 'pinia'
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { api, clearTokens, errorMessage, getAccessToken, login, platform, serverUrl } from '../lib/api'
+import { fireDueReminders } from '../lib/reminders'
 import { syncOrg } from '../lib/sync'
-import type { IdentityInfo, ItemRow, NotePayload, OrgRow, TodoPayload } from '../lib/types'
+import type { IdentityInfo, ItemRow, NotePayload, OrgRow, TodoPayload, TodoView } from '../lib/types'
 
 const DEVICE_NAME = `Knot · ${platform()}`
 
@@ -11,13 +12,25 @@ let unlistenChange: UnlistenFn | undefined
 let unlistenError: UnlistenFn | undefined
 let syncTimer: number | undefined
 let pollTimer: number | undefined
+let reminderTimer: number | undefined
 
 function emptyNote(): NotePayload {
-  return { title: '', body: '', tags: [] }
+  return { title: '', body: '', tags: [], attachments: [], pinned: false }
 }
 
 function emptyTodo(): TodoPayload {
-  return { title: '', items: [] }
+  return { title: '', items: [], pinned: false }
+}
+
+/** 支持 "YYYY-MM-DD"（当天 09:00）与 "YYYY-MM-DDTHH:mm"（本地时间）。 */
+export function parseDue(due?: string | null): number | null {
+  if (!due) return null
+  if (/^\d{4}-\d{2}-\d{2}$/.test(due)) {
+    const [year, month, day] = due.split('-').map(Number)
+    return new Date(year, month - 1, day, 9, 0, 0).getTime()
+  }
+  const ts = new Date(due).getTime()
+  return Number.isNaN(ts) ? null : ts
 }
 
 export const useSession = defineStore('session', {
@@ -28,6 +41,8 @@ export const useSession = defineStore('session', {
     currentOrgId: '',
     items: [] as ItemRow[],
     selectedItemId: '',
+    view: 'org' as 'org' | 'todos',
+    allTodos: [] as TodoView[],
     syncing: false,
     status: '',
     error: '',
@@ -40,6 +55,22 @@ export const useSession = defineStore('session', {
     },
     selectedItem(state): ItemRow | undefined {
       return state.items.find((i) => i.item_id === state.selectedItemId)
+    },
+    /** 置顶优先，其次按更新时间倒序。 */
+    sortedItems(state): ItemRow[] {
+      return [...state.items].sort((a, b) => {
+        const pa = a.payload.includes('"pinned":true') ? 1 : 0
+        const pb = b.payload.includes('"pinned":true') ? 1 : 0
+        if (pa !== pb) return pb - pa
+        return b.updated_at.localeCompare(a.updated_at)
+      })
+    },
+    overdueCount(state): number {
+      const now = Date.now()
+      return state.allTodos.filter((t) => t.dueTs !== null && t.dueTs <= now).length
+    },
+    openTodoCount(state): number {
+      return state.allTodos.length
     },
   },
 
@@ -76,6 +107,8 @@ export const useSession = defineStore('session', {
       this.orgs = await invoke<OrgRow[]>('org_list')
 
       if (!this.currentOrgId && this.orgs.length > 0) await this.selectOrg(this.orgs[0].org_id)
+      await this.loadAllTodos()
+      this.startReminderTimer()
     },
 
     /** 换设备场景：从服务端取回自封装的 OMK，恢复本账号已有组织。 */
@@ -139,14 +172,12 @@ export const useSession = defineStore('session', {
 
     async logout() {
       await this.stopRealtime()
+      window.clearInterval(reminderTimer)
+      reminderTimer = undefined
       clearTokens()
       await invoke('identity_logout')
       this.$reset()
       this.ready = true
-    },
-
-    async pullRemoteOrgs() {
-      await this.restoreRemoteOrgs()
     },
 
     async createOrg(name: string) {
@@ -228,12 +259,161 @@ export const useSession = defineStore('session', {
       return created.invite_string
     },
 
+    async renameOrg(name: string) {
+      const org = this.currentOrg
+      if (!org) return
+      await api.renameOrg(org.org_id, name)
+      await invoke('org_save', { org: { ...org, name } })
+      this.orgs = await invoke<OrgRow[]>('org_list')
+    },
+
+    async removeMember(accountId: string) {
+      const org = this.currentOrg
+      if (!org) return
+      await api.removeMember(org.org_id, accountId)
+    },
+
+    async revokeInvite(inviteId: string) {
+      const org = this.currentOrg
+      if (!org) return
+      await api.revokeInvite(org.org_id, inviteId)
+    },
+
+    async leaveOrg() {
+      const org = this.currentOrg
+      if (!org) return
+      await api.leaveOrg(org.org_id)
+      await this.forgetOrg(org.org_id)
+    },
+
+    async deleteOrg() {
+      const org = this.currentOrg
+      if (!org) return
+      await api.deleteOrg(org.org_id)
+      await this.forgetOrg(org.org_id)
+    },
+
+    async forgetOrg(orgId: string) {
+      await this.stopRealtime()
+      await invoke('org_remove', { orgId })
+      this.orgs = await invoke<OrgRow[]>('org_list')
+      this.currentOrgId = ''
+      this.items = []
+      this.selectedItemId = ''
+      this.view = 'org'
+      await this.loadAllTodos()
+      if (this.orgs.length > 0) await this.selectOrg(this.orgs[0].org_id)
+    },
+
     async selectOrg(orgId: string) {
       this.currentOrgId = orgId
       this.selectedItemId = ''
+      this.view = 'org'
       await this.reloadItems()
       await this.startRealtime()
       this.sync().catch(() => undefined)
+      void this.loadAllTodos()
+    },
+
+    setView(view: 'org' | 'todos') {
+      this.view = view
+      if (view === 'todos') void this.loadAllTodos()
+    },
+
+    /** 聚合所有组织的未完成待办，按到期时间排序。 */
+    async loadAllTodos() {
+      const todos: TodoView[] = []
+      for (const org of this.orgs) {
+        let items: ItemRow[] = []
+        try {
+          items = await invoke<ItemRow[]>('item_list', { orgId: org.org_id })
+        } catch {
+          continue
+        }
+        for (const item of items) {
+          if (item.item_type !== 'todo') continue
+          let payload: TodoPayload
+          try {
+            payload = JSON.parse(item.payload) as TodoPayload
+          } catch {
+            continue
+          }
+          for (const entry of payload.items ?? []) {
+            if (entry.done) continue
+            const dueTs = parseDue(entry.due)
+            todos.push({
+              orgId: org.org_id,
+              orgName: org.name,
+              itemId: item.item_id,
+              itemTitle: payload.title ?? '',
+              entry,
+              dueTs,
+              overdue: dueTs !== null && dueTs <= Date.now(),
+            })
+          }
+        }
+      }
+
+      todos.sort((a, b) => (a.dueTs ?? Number.MAX_SAFE_INTEGER) - (b.dueTs ?? Number.MAX_SAFE_INTEGER))
+      this.allTodos = todos
+    },
+
+    /** 在聚合视图里勾选完成，写回对应组织的条目。 */
+    async toggleTodoEntry(todo: TodoView) {
+      const items = todo.orgId === this.currentOrgId
+        ? this.items
+        : await invoke<ItemRow[]>('item_list', { orgId: todo.orgId })
+      const item = items.find((i) => i.item_id === todo.itemId)
+      if (!item) return
+
+      let payload: TodoPayload
+      try {
+        payload = JSON.parse(item.payload) as TodoPayload
+      } catch {
+        return
+      }
+      const entry = payload.items?.find((e) => e.id === todo.entry.id)
+      if (!entry) return
+
+      entry.done = !entry.done
+      await invoke('item_save', {
+        item: {
+          ...item,
+          payload: JSON.stringify(payload),
+          dirty: true,
+          updated_at: new Date().toISOString(),
+        },
+      })
+      await this.loadAllTodos()
+      if (todo.orgId === this.currentOrgId) await this.reloadItems()
+    },
+
+    async openTodo(orgId: string, itemId: string) {
+      this.view = 'org'
+      if (this.currentOrgId !== orgId) {
+        this.currentOrgId = orgId
+        await this.reloadItems()
+        await this.startRealtime()
+      }
+      this.selectedItemId = itemId
+    },
+
+    /** 每分钟检查到期提醒；系统通知 + 站内提示。 */
+    startReminderTimer() {
+      window.clearInterval(reminderTimer)
+      const tick = async () => {
+        await this.loadAllTodos()
+        try {
+          const fired = await fireDueReminders(this.allTodos)
+          if (fired.length > 0) {
+            this.status = `已提醒 ${fired.length} 条到期待办`
+          }
+        } catch {
+          // 通知失败不影响主流程
+        }
+      }
+      void tick()
+      reminderTimer = window.setInterval(() => void tick(), 60_000)
     },
 
     /** SSE 订阅 + 60 秒兜底轮询；事件到达后 700ms 合并触发一次同步。 */
@@ -307,6 +487,7 @@ export const useSession = defineStore('session', {
       await invoke('item_save', { item })
       this.items = await invoke<ItemRow[]>('item_list', { orgId: this.currentOrgId })
       this.selectedItemId = item.item_id
+      this.view = 'org'
     },
 
     async saveItem(item: ItemRow) {
@@ -322,6 +503,7 @@ export const useSession = defineStore('session', {
       await invoke('item_save', { item: tombstone })
       this.items = this.items.filter((i) => i.item_id !== itemId)
       this.selectedItemId = this.items[0]?.item_id ?? ''
+      void this.loadAllTodos()
     },
 
     async sync() {
@@ -333,6 +515,7 @@ export const useSession = defineStore('session', {
         const result = await syncOrg(org)
         this.orgs = await invoke<OrgRow[]>('org_list')
         await this.reloadItems()
+        void this.loadAllTodos()
         this.lastSyncAt = new Date().toLocaleTimeString()
         this.status =
           result.pushed + result.pulled + result.conflicts === 0

@@ -199,6 +199,15 @@ export const api = {
   keyring: () => request<Array<{ orgId: string; wrapped: string; updatedAt: string }>>('/v1/me/keyring'),
   putKeyring: (orgId: string, wrapped: string) =>
     request(`/v1/me/keyring/${orgId}`, { method: 'PUT', body: { wrapped } }),
+  renameOrg: (orgId: string, name: string) =>
+    request(`/v1/orgs/${orgId}`, { method: 'PATCH', body: { name } }),
+  deleteOrg: (orgId: string) => request(`/v1/orgs/${orgId}`, { method: 'DELETE' }),
+  leaveOrg: (orgId: string) => request(`/v1/orgs/${orgId}/leave`, { method: 'POST' }),
+  removeMember: (orgId: string, accountId: string) =>
+    request(`/v1/orgs/${orgId}/members/${accountId}`, { method: 'DELETE' }),
+  revokeInvite: (orgId: string, inviteId: string) =>
+    request(`/v1/orgs/${orgId}/invites/${inviteId}`, { method: 'DELETE' }),
+  revokeDevice: (deviceId: string) => request(`/v1/me/devices/${deviceId}`, { method: 'DELETE' }),
 }
 
 export function getAccessToken(): string | null {

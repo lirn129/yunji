@@ -17,6 +17,7 @@ function parse(payload: string): NotePayload {
       body: parsed.body ?? '',
       tags: parsed.tags ?? [],
       attachments: parsed.attachments ?? [],
+      pinned: parsed.pinned ?? false,
     }
   } catch {
     return { title: '', body: '', tags: [] }
@@ -97,6 +98,11 @@ function removeAttachment(id: string) {
   scheduleSave()
 }
 
+function togglePin() {
+  draft.pinned = !draft.pinned
+  scheduleSave()
+}
+
 async function remove() {
   if (!confirming.value) {
     confirming.value = true
@@ -119,6 +125,9 @@ onBeforeUnmount(() => {
       <span class="kind">笔记</span>
       <span class="state">{{ saved ? '已保存' : '编辑中…' }}</span>
       <span v-if="item.dirty" class="dirty">待同步</span>
+      <button class="pin-toggle" :class="{ on: draft.pinned }" @click="togglePin">
+        {{ draft.pinned ? '📌 已置顶' : '📌 置顶' }}
+      </button>
       <button class="danger" @click="remove">{{ confirming ? '确认删除？' : '删除' }}</button>
     </header>
 
@@ -183,8 +192,21 @@ onBeforeUnmount(() => {
   color: var(--text-faint);
 }
 
-.danger {
+.pin-toggle {
   margin-left: auto;
+  font-size: 12px;
+  color: var(--text-faint);
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+
+.pin-toggle.on {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.danger {
+  margin-left: 4px;
   color: var(--danger);
   font-size: 12px;
   padding: 4px 8px;
