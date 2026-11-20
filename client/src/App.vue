@@ -1999,6 +1999,8 @@ h2 {
 
 .editor {
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
   background: var(--bg-panel);
 }
 
@@ -2904,8 +2906,13 @@ h2 {
   }
 
   .sidebar {
-    padding: 10px max(10px, env(safe-area-inset-left)) 10px max(10px, env(safe-area-inset-right));
+    padding: max(12px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 10px
+      max(10px, env(safe-area-inset-left));
     gap: 6px;
+  }
+
+  .is-android .sidebar {
+    padding-top: 34px;
   }
 
   .primary-nav {
@@ -3184,6 +3191,8 @@ h2 {
 
   .shell.mobile-editor .editor {
     display: block;
+    min-height: 0;
+    overflow: hidden;
   }
 
   .back {

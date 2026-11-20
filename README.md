@@ -124,7 +124,7 @@ cd client && npm run build                         # 前端类型检查 + 构建
 | macOS | ✅ 已在本机跑通（截图验证） |
 | Linux (deb/AppImage) | 🟡 代码就绪，需在 80 服务器/CI 出包 |
 | Windows | 🟡 代码就绪，需在 Windows 实机 `npm run tauri build` |
-| Android | ✅ 已初始化并构建 arm64 调试 APK（JDK21 + SDK36 + NDK 27.2），待真机验收 |
+| Android | ✅ 已在 Android 36 arm64 模拟器实机运行：身份恢复、组织同步、Markdown 渲染、通知授权均正常 |
 | iOS | 🔴 需完整 Xcode + Apple 开发者账号 |
 
 ## 已知限制

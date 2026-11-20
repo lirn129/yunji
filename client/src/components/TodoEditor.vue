@@ -310,6 +310,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   height: 100%;
+  min-height: 0;
   padding: 18px 26px 22px;
 }
 
@@ -682,11 +683,13 @@ onBeforeUnmount(() => {
   border-radius: 10px;
 }
 
-</style>
-
 @media (max-width: 900px) {
   .editor-shell {
-    padding: 14px 16px 18px;
+    padding: 14px 16px calc(44px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .is-android .editor-shell {
+    padding-bottom: 76px;
   }
 
   .title {
@@ -707,3 +710,4 @@ onBeforeUnmount(() => {
     border-top: 1px dashed var(--border);
   }
 }
+</style>
