@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref } from 'vue'
-import type { ItemRow, TodoEntry, TodoPayload } from '../lib/types'
+import type { ItemRow, ItemScope, TodoEntry, TodoPayload } from '../lib/types'
 import { REPEAT_OPTIONS, nextOccurrence, normalizeRepeat } from '../lib/repeat'
 import { useSession } from '../stores/session'
 
@@ -31,6 +31,7 @@ function parse(payload: string): TodoPayload {
 }
 
 const draft = reactive<TodoPayload>(parse(props.item.payload))
+const scope = ref<ItemScope>(props.item.scope ?? 'org')
 const saved = ref(true)
 const confirming = ref(false)
 let timer: number | undefined
@@ -42,6 +43,13 @@ function isOverdue(entry: { done: boolean; due?: string | null }): boolean {
   if (entry.done || !entry.due) return false
   const ts = new Date(entry.due).getTime()
   return !Number.isNaN(ts) && ts <= Date.now()
+}
+
+async function toggleScope() {
+  scope.value = scope.value === 'org' ? 'private' : 'org'
+  window.clearTimeout(timer)
+  await flush()
+  session.status = scope.value === 'private' ? '已设为仅自己可见' : '已设为组织可见'
 }
 
 function togglePin() {
@@ -59,6 +67,7 @@ async function flush() {
   const item: ItemRow = {
     ...props.item,
     payload: JSON.stringify(draft),
+    scope: scope.value,
     dirty: true,
     updated_at: new Date().toISOString(),
   }
@@ -115,6 +124,9 @@ onBeforeUnmount(() => {
       <span v-if="hint" class="hint">{{ hint }}</span>
       <button class="pin-toggle" :class="{ on: draft.pinned }" @click="togglePin">
         {{ draft.pinned ? '📌 已置顶' : '📌 置顶' }}
+      </button>
+      <button class="scope-toggle" :class="{ on: scope === 'private' }" @click="toggleScope">
+        {{ scope === 'private' ? '🔒 仅自己' : '👥 组织可见' }}
       </button>
       <button class="danger" @click="remove">{{ confirming ? '确认删除？' : '删除' }}</button>
     </header>
@@ -184,6 +196,25 @@ onBeforeUnmount(() => {
 .pin-toggle.on {
   color: var(--accent);
   background: var(--accent-soft);
+}
+
+.scope-toggle {
+  font-size: 12px;
+  color: var(--text-faint);
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+
+.scope-toggle.on {
+  color: #b45309;
+  background: #fef3c7;
+}
+
+@media (prefers-color-scheme: dark) {
+  .scope-toggle.on {
+    color: #fcd34d;
+    background: #451a03;
+  }
 }
 
 .danger {

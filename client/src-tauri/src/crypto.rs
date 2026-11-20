@@ -101,6 +101,8 @@ pub struct Keys {
     pub enc_secret: [u8; 32],
     pub enc_public: [u8; 32],
     pub vault_key: [u8; 32],
+    /// 仅自己可见条目使用的对称密钥（其他成员无法解密）
+    pub personal_key: [u8; 32],
 }
 
 impl Keys {
@@ -113,12 +115,13 @@ pub fn derive(seed: [u8; 32]) -> Result<Keys, String> {
     let sign_seed = hkdf32(&seed, "knot/sign/ed25519/v1")?;
     let enc_secret = hkdf32(&seed, "knot/enc/x25519/v1")?;
     let vault_key = hkdf32(&seed, "knot/vault/v1")?;
+    let personal_key = hkdf32(&seed, "knot/personal/v1")?;
 
     let signing = SigningKey::from_bytes(&sign_seed);
     let sign_public = signing.verifying_key().to_bytes();
     let enc_public = XPublicKey::from(&StaticSecret::from(enc_secret)).to_bytes();
 
-    Ok(Keys { seed, sign_seed, sign_public, enc_secret, enc_public, vault_key })
+    Ok(Keys { seed, sign_seed, sign_public, enc_secret, enc_public, vault_key, personal_key })
 }
 
 pub fn generate_identity() -> Result<(Keys, String), String> {
@@ -510,5 +513,65 @@ mod selfbox_tests {
         assert!(open_from(&other.enc_secret, &sealed, aad).is_err());
         // AAD 不匹配解不开
         assert!(open_from(&keys.enc_secret, &sealed, b"other-org").is_err());
+    }
+}
+
+
+// ----------------------------------------------------------------- archive
+
+/// 组织归档：AES-256-GCM(HKDF(OMK, "knot/archive/v1"), aad = org_id)。
+pub fn archive_seal(omk_b64: &str, org_id: &str, plaintext: &[u8]) -> Result<Vec<u8>, String> {
+    let omk = b64_decode(omk_b64)?;
+    let key = hkdf32(&omk, "knot/archive/v1")?;
+    aes_encrypt(&key, plaintext, org_id.as_bytes())
+}
+
+pub fn archive_open(omk_b64: &str, org_id: &str, sealed: &[u8]) -> Result<Vec<u8>, String> {
+    let omk = b64_decode(omk_b64)?;
+    let key = hkdf32(&omk, "knot/archive/v1")?;
+    aes_decrypt(&key, sealed, org_id.as_bytes())
+}
+
+#[cfg(test)]
+mod private_and_archive_tests {
+    use super::*;
+
+    #[test]
+    fn personal_item_only_opens_with_owner_key() {
+        let (owner, _) = generate_identity().unwrap();
+        let (other, _) = generate_identity().unwrap();
+        let item_id = uuid::Uuid::new_v4().to_string();
+        let root = b64_encode(&owner.personal_key);
+
+        let sealed = seal_item(&root, &item_id, "note", b"secret note").unwrap();
+        assert_eq!(
+            open_item(&root, &item_id, "note", &sealed.wrapped_key, &sealed.nonce, &sealed.ciphertext).unwrap(),
+            "secret note"
+        );
+
+        let other_root = b64_encode(&other.personal_key);
+        assert!(open_item(
+            &other_root,
+            &item_id,
+            "note",
+            &sealed.wrapped_key,
+            &sealed.nonce,
+            &sealed.ciphertext
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn archive_roundtrip_binds_org_id() {
+        let (keys, _) = generate_identity().unwrap();
+        let root = b64_encode(&keys.personal_key);
+        let org = uuid::Uuid::new_v4().to_string();
+
+        let sealed = archive_seal(&root, &org, br#"{"items":[]}"#).unwrap();
+        assert_eq!(archive_open(&root, &org, &sealed).unwrap(), br#"{"items":[]}"#);
+
+        // 换组织 ID 作为 AAD 必须失败
+        let other_org = uuid::Uuid::new_v4().to_string();
+        assert!(archive_open(&root, &other_org, &sealed).is_err());
     }
 }

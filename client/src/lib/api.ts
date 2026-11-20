@@ -208,6 +208,10 @@ export const api = {
   revokeInvite: (orgId: string, inviteId: string) =>
     request(`/v1/orgs/${orgId}/invites/${inviteId}`, { method: 'DELETE' }),
   revokeDevice: (deviceId: string) => request(`/v1/me/devices/${deviceId}`, { method: 'DELETE' }),
+  deleteBlob: (orgId: string, blobId: string) =>
+    request(`/v1/orgs/${orgId}/blobs/${blobId}`, { method: 'DELETE' }),
+  setMemberRole: (orgId: string, accountId: string, role: string) =>
+    request(`/v1/orgs/${orgId}/members/${accountId}`, { method: 'PATCH', body: { role } }),
 }
 
 export function getAccessToken(): string | null {

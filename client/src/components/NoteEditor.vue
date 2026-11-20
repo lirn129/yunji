@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { open, save } from '@tauri-apps/plugin-dialog'
 import { openUrl } from '@tauri-apps/plugin-opener'
-import type { Attachment, ItemRow, NotePayload } from '../lib/types'
-import { downloadBlob, errorMessage, uploadBlob } from '../lib/api'
+import type { Attachment, ItemRow, ItemScope, NotePayload } from '../lib/types'
+import { api, downloadBlob, errorMessage, uploadBlob } from '../lib/api'
+import { b64ToBlobUrl, formatSize, isImageMime, mimeFromName } from '../lib/files'
 import { renderMarkdown } from '../lib/markdown'
 import { useSession } from '../stores/session'
 
@@ -27,15 +28,25 @@ function parse(payload: string): NotePayload {
 }
 
 const draft = reactive<NotePayload>(parse(props.item.payload))
+const scope = ref<ItemScope>(props.item.scope ?? 'org')
 const saved = ref(true)
 const confirming = ref(false)
 const attaching = ref(false)
 const attachmentError = ref('')
 const mode = ref<'edit' | 'preview'>('edit')
 const tagInput = ref('')
+const thumbs = reactive<Record<string, string>>({})
+const zoom = ref<{ attachment: Attachment; url: string } | null>(null)
 let timer: number | undefined
 
 const previewHtml = computed(() => renderMarkdown(draft.body))
+
+const imageAttachments = computed(() =>
+  (draft.attachments ?? []).filter((a) => isImageMime(a.mime ?? mimeFromName(a.name))),
+)
+const fileAttachments = computed(() =>
+  (draft.attachments ?? []).filter((a) => !isImageMime(a.mime ?? mimeFromName(a.name))),
+)
 
 function scheduleSave() {
   saved.value = false
@@ -47,11 +58,19 @@ async function flush() {
   const item: ItemRow = {
     ...props.item,
     payload: JSON.stringify(draft),
+    scope: scope.value,
     dirty: true,
     updated_at: new Date().toISOString(),
   }
   await session.saveItem(item)
   saved.value = true
+}
+
+async function toggleScope() {
+  scope.value = scope.value === 'org' ? 'private' : 'org'
+  window.clearTimeout(timer)
+  await flush()
+  session.status = scope.value === 'private' ? '已设为仅自己可见' : '已设为组织可见'
 }
 
 function togglePin() {
@@ -92,10 +111,28 @@ function onPreviewClick(event: MouseEvent) {
   if (/^https?:\/\//i.test(href)) void openUrl(href)
 }
 
-function humanSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / 1024 / 1024).toFixed(2)} MB`
+async function loadThumb(attachment: Attachment) {
+  if (thumbs[attachment.id]) return
+  const org = session.currentOrg
+  if (!org) return
+  const mime = attachment.mime ?? mimeFromName(attachment.name)
+  if (!isImageMime(mime)) return
+  try {
+    const sealed = await downloadBlob(org.org_id, attachment.id)
+    const plain = await invoke<string>('open_blob', { omk: org.omk, blobId: attachment.id, data: sealed })
+    thumbs[attachment.id] = b64ToBlobUrl(plain, mime)
+  } catch {
+    // 解密失败或网络异常时显示占位
+  }
+}
+
+function loadAllThumbs() {
+  for (const attachment of draft.attachments ?? []) void loadThumb(attachment)
+}
+
+function openZoom(attachment: Attachment) {
+  const url = thumbs[attachment.id]
+  if (url) zoom.value = { attachment, url }
 }
 
 async function addAttachment() {
@@ -113,8 +150,12 @@ async function addAttachment() {
     const sealed = await invoke<string>('seal_blob', { omk: org.omk, blobId: id, data: file.data })
     await uploadBlob(org.org_id, id, sealed)
 
-    draft.attachments = [...(draft.attachments ?? []), { id, name: file.name, size: file.size }]
+    draft.attachments = [
+      ...(draft.attachments ?? []),
+      { id, name: file.name, size: file.size, mime: mimeFromName(file.name) },
+    ]
     scheduleSave()
+    await loadThumb(draft.attachments[draft.attachments.length - 1])
   } catch (error) {
     attachmentError.value = errorMessage(error)
   } finally {
@@ -122,24 +163,39 @@ async function addAttachment() {
   }
 }
 
-async function downloadAttachment(attachment: Attachment) {
+async function saveAttachmentToDisk(attachment: Attachment): Promise<void> {
   const org = session.currentOrg
   if (!org) return
+  const sealed = await downloadBlob(org.org_id, attachment.id)
+  const plain = await invoke<string>('open_blob', { omk: org.omk, blobId: attachment.id, data: sealed })
+  const target = await save({ defaultPath: attachment.name })
+  if (!target) return
+  await invoke('save_file', { path: target, data: plain })
+}
+
+async function downloadAttachment(attachment: Attachment) {
   attachmentError.value = ''
   try {
-    const sealed = await downloadBlob(org.org_id, attachment.id)
-    const plain = await invoke<string>('open_blob', { omk: org.omk, blobId: attachment.id, data: sealed })
-    const target = await save({ defaultPath: attachment.name })
-    if (!target) return
-    await invoke('save_file', { path: target, data: plain })
+    await saveAttachmentToDisk(attachment)
   } catch (error) {
     attachmentError.value = errorMessage(error)
   }
 }
 
-function removeAttachment(id: string) {
-  draft.attachments = (draft.attachments ?? []).filter((a) => a.id !== id)
+async function removeAttachment(attachment: Attachment) {
+  draft.attachments = (draft.attachments ?? []).filter((a) => a.id !== attachment.id)
   scheduleSave()
+  const org = session.currentOrg
+  if (!org) return
+  try {
+    await api.deleteBlob(org.org_id, attachment.id)
+  } catch {
+    // 服务端可能已被其他设备删除，忽略
+  }
+  if (thumbs[attachment.id]) {
+    URL.revokeObjectURL(thumbs[attachment.id])
+    delete thumbs[attachment.id]
+  }
 }
 
 async function remove() {
@@ -152,9 +208,15 @@ async function remove() {
   await session.deleteItem(props.item.item_id)
 }
 
+onMounted(loadAllThumbs)
+watch(
+  () => (draft.attachments ?? []).map((a) => a.id).join(','),
+  () => loadAllThumbs(),
+)
 onBeforeUnmount(() => {
   window.clearTimeout(timer)
   if (!saved.value) void flush()
+  for (const url of Object.values(thumbs)) URL.revokeObjectURL(url)
 })
 </script>
 
@@ -172,6 +234,9 @@ onBeforeUnmount(() => {
 
       <button class="pin-toggle" :class="{ on: draft.pinned }" @click="togglePin">
         {{ draft.pinned ? '📌 已置顶' : '📌 置顶' }}
+      </button>
+      <button class="scope-toggle" :class="{ on: scope === 'private' }" @click="toggleScope">
+        {{ scope === 'private' ? '🔒 仅自己' : '👥 组织可见' }}
       </button>
       <button class="danger" @click="remove">{{ confirming ? '确认删除？' : '删除' }}</button>
     </header>
@@ -209,13 +274,36 @@ onBeforeUnmount(() => {
           {{ attaching ? '加密上传中…' : '＋ 添加附件' }}
         </button>
       </div>
-      <div v-for="attachment in draft.attachments" :key="attachment.id" class="attach-row">
-        <span class="attach-name">{{ attachment.name }}</span>
-        <span class="attach-size">{{ humanSize(attachment.size) }}</span>
-        <button @click="downloadAttachment(attachment)">保存</button>
-        <button class="attach-remove" @click="removeAttachment(attachment.id)">✕</button>
+
+      <div v-if="imageAttachments.length" class="thumbs">
+        <button
+          v-for="attachment in imageAttachments"
+          :key="attachment.id"
+          class="thumb"
+          :title="attachment.name"
+          @click="openZoom(attachment)"
+        >
+          <img v-if="thumbs[attachment.id]" :src="thumbs[attachment.id]" :alt="attachment.name" />
+          <span v-else class="thumb-loading">解密中…</span>
+        </button>
       </div>
+
+      <div v-for="attachment in fileAttachments" :key="attachment.id" class="attach-row">
+        <span class="attach-name">{{ attachment.name }}</span>
+        <span class="attach-size">{{ formatSize(attachment.size) }}</span>
+        <button @click="downloadAttachment(attachment)">保存</button>
+        <button class="attach-remove" @click="removeAttachment(attachment)">✕</button>
+      </div>
+
       <p v-if="attachmentError" class="attach-error">{{ attachmentError }}</p>
+    </div>
+
+    <div v-if="zoom" class="lightbox" @click="zoom = null">
+      <img :src="zoom.url" :alt="zoom.attachment.name" />
+      <div class="lightbox-bar">
+        <span>{{ zoom.attachment.name }}</span>
+        <button @click.stop="downloadAttachment(zoom.attachment)">保存到本地</button>
+      </div>
     </div>
   </div>
 </template>
@@ -231,8 +319,9 @@ onBeforeUnmount(() => {
 .bar {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   margin-bottom: 10px;
+  flex-wrap: wrap;
 }
 
 .kind {
@@ -288,8 +377,26 @@ onBeforeUnmount(() => {
   background: var(--accent-soft);
 }
 
+.scope-toggle {
+  font-size: 12px;
+  color: var(--text-faint);
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+
+.scope-toggle.on {
+  color: #b45309;
+  background: #fef3c7;
+}
+
+@media (prefers-color-scheme: dark) {
+  .scope-toggle.on {
+    color: #fcd34d;
+    background: #451a03;
+  }
+}
+
 .danger {
-  margin-left: 4px;
   color: var(--danger);
   font-size: 12px;
   padding: 4px 8px;
@@ -477,6 +584,36 @@ onBeforeUnmount(() => {
   background: var(--accent-soft);
 }
 
+.thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 0;
+}
+
+.thumb {
+  width: 88px;
+  height: 88px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+
+.thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.thumb-loading {
+  font-size: 10px;
+  color: var(--text-faint);
+}
+
 .attach-row {
   display: flex;
   align-items: center;
@@ -517,5 +654,39 @@ onBeforeUnmount(() => {
   color: var(--danger);
   font-size: 12px;
   margin: 6px 0 0;
+}
+
+.lightbox {
+  position: fixed;
+  inset: 0;
+  background: rgba(8, 10, 16, 0.82);
+  display: grid;
+  place-items: center;
+  z-index: 200;
+  padding: 40px;
+}
+
+.lightbox img {
+  max-width: 90vw;
+  max-height: 78vh;
+  border-radius: 10px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+}
+
+.lightbox-bar {
+  position: absolute;
+  bottom: 24px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  color: #e5e7eb;
+  font-size: 12.5px;
+}
+
+.lightbox-bar button {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.16);
+  padding: 6px 12px;
+  border-radius: 999px;
 }
 </style>

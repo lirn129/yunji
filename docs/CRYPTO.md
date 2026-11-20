@@ -22,6 +22,7 @@ prk       = HKDF-Extract(salt="", ikm=seed)
 sign_seed = HKDF-Expand(prk, "knot/sign/ed25519/v1", 32)   -> Ed25519 种子
 enc_seed  = HKDF-Expand(prk, "knot/enc/x25519/v1",  32)   -> X25519 私钥（内部 clamp）
 vault_key = HKDF-Expand(prk, "knot/vault/v1",       32)   -> 本地库主密钥
+personal  = HKDF-Expand(prk, "knot/personal/v1",    32)   -> 「仅自己可见」条目与归档密钥
 
 sign_pk   = Ed25519-PublicKey(sign_seed)          (32B)
 enc_pk    = X25519-PublicKey(enc_seed)            (32B)
@@ -60,6 +61,14 @@ blob = AES-256-GCM(
 
 ## 4. 条目加密
 
+**可见范围**
+
+- `scope = org`：用 OMK 派生的 wrap key 包裹，组织成员均可解
+- `scope = private`：用 `personal` 密钥（同样经 `knot/org/wrap/v1` 派生）包裹，
+  其他成员即使拿到密文也无法解开；同步仍走服务端，便于自己多设备
+- 解密时先试组织密钥，失败再试个人密钥；两者都失败说明无权查看
+
+
 ```
 item_key     = 32 bytes random（每条目独立）
 wrapped_key  = AES-256-GCM(subkey("wrap"), aad = item_id, pt = item_key)
@@ -93,7 +102,19 @@ payload      = AES-256-GCM(item_key,
 - 本地索引只能对密文做 token 哈希（盲索引），不落明文关键词
 - 屏蔽截图/剪贴板自动同步由 UI 层处理
 
-## 6. 组织密钥的自托管（账号密钥环）
+## 6. 归档格式（.knotbak）
+
+```
+文件内容 = "KNOTBAK1\n" + JSON{ orgId, sealed } + "\n"
+sealed   = AES-256-GCM(HKDF(personal, "knot/archive/v1"), aad = orgId,
+                        pt = JSON{ org, items[], attachments[] })
+```
+
+- 用个人密钥加密：只有持有同一身份串的设备能打开
+- 导入时创建新组织、用新 OMK 重新封装附件，避免与现有条目冲突
+- 明文导出（Markdown）不经过此格式，直接写入用户选择的目录
+
+## 7. 组织密钥的自托管（账号密钥环）
 
 ```
 selfbox = eph_pk(32) || nonce(12) || AES-256-GCM(
@@ -105,7 +126,7 @@ selfbox = eph_pk(32) || nonce(12) || AES-256-GCM(
 - 新设备用同一身份串登录 → 拉取 → 用 `enc_secret` 解开 → 恢复全部组织
 - 服务端始终无法解开（DH 的私钥部分永远在客户端）
 
-## 7. 令牌
+## 8. 令牌
 
 ```
 JWT HS256(server_secret)  claims: { sub: <account_id>, dev: <device_id>, org: null, iat, exp, iss:"knot" }
@@ -113,7 +134,7 @@ access  24h
 refresh 30d（绑定 device_id，可撤销）
 ```
 
-## 8. 测试向量
+## 9. 测试向量
 
 已落盘为 `docs/test-vectors.json`（由 `server/tools/Knot.Vectors` 生成），Rust 侧 `crypto::tests::parity_with_server_vectors` 断言逐字节一致。覆盖：
 
@@ -124,7 +145,7 @@ refresh 30d（绑定 device_id，可撤销）
 5. Base58 编解码边界（前导零、空、非法字符）
 6. CRC32 校验位错误必须拒绝
 
-## 9. 已知限制（须在 UI 与文档中明示）
+## 10. 已知限制（须在 UI 与文档中明示）
 
 - 身份串泄露 = 账号完全失守，且无法通过服务端找回
 - 组织成员被移除后，若不轮换 OMK，其历史数据仍可解密

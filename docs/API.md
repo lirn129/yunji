@@ -78,6 +78,14 @@
 ### DELETE /orgs/{orgId}     （owner）
 → `204`（软删，30 天后清理）
 
+### PATCH /orgs/{orgId}/members/{accountId}   （owner）
+```json
+{ "role": "admin" }   // admin | member
+```
+→ `200 { accountId, role }`
+- 只有创建者能调整角色；不能修改创建者；不能修改自己
+- 管理员可创建邀请、移除普通成员；**只有创建者能移除管理员**
+
 ### DELETE /orgs/{orgId}/members/{accountId}   （owner/admin）
 → `204`。注意：不轮换 OMK 时被移除者仍能解历史数据，响应头 `X-Recommend-Key-Rotation: true`
 

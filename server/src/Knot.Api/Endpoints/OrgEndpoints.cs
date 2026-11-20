@@ -12,6 +12,7 @@ public static class OrgEndpoints
     public record RenameOrgRequest(string? Name);
     public record CreateInviteRequest(string? InviteId, string? SecretHash, int? ExpiresInHours, int? MaxUses, string? Label);
     public record JoinRequest(string? Secret, string? DeviceName, string? Platform);
+    public record SetRoleRequest(string? Role);
 
     public static RouteGroupBuilder MapOrgEndpoints(this RouteGroupBuilder group)
     {
@@ -21,6 +22,7 @@ public static class OrgEndpoints
         group.MapPatch("/orgs/{orgId}", RenameAsync).RequireAuthorization();
         group.MapDelete("/orgs/{orgId}", DeleteAsync).RequireAuthorization();
         group.MapDelete("/orgs/{orgId}/members/{accountId}", RemoveMemberAsync).RequireAuthorization();
+        group.MapPatch("/orgs/{orgId}/members/{accountId}", SetRoleAsync).RequireAuthorization();
         group.MapPost("/orgs/{orgId}/leave", LeaveAsync).RequireAuthorization();
         group.MapPost("/orgs/{orgId}/invites", CreateInviteAsync).RequireAuthorization();
         group.MapGet("/orgs/{orgId}/invites", ListInvitesAsync).RequireAuthorization();
@@ -182,11 +184,33 @@ public static class OrgEndpoints
         var target = await db.FindMembershipAsync(orgId, accountId);
         if (target is null) return ApiError.NotFound("成员不存在");
         if (target.Role == OrgRoles.Owner) return ApiError.BadRequest("不能移除组织创建者");
+        if (target.Role == OrgRoles.Admin && me.Role != OrgRoles.Owner)
+            return ApiError.Forbidden("只有创建者能移除管理员");
 
         target.RemovedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
         ctx.Response.Headers["X-Recommend-Key-Rotation"] = "true";
         return Results.NoContent();
+    }
+
+    private static async Task<IResult> SetRoleAsync(string orgId, string accountId, SetRoleRequest req, KnotDbContext db, HttpContext ctx, CancellationToken ct)
+    {
+        var role = req.Role?.Trim().ToLowerInvariant();
+        if (role is not (OrgRoles.Admin or OrgRoles.Member))
+            return ApiError.BadRequest("role 只能是 admin 或 member");
+
+        var me = await db.FindMembershipAsync(orgId, ctx.User.AccountId());
+        if (me is null) return ApiError.Forbidden("不是该组织成员");
+        if (me.Role != OrgRoles.Owner) return ApiError.Forbidden("只有创建者可以调整成员角色");
+        if (accountId == me.AccountId) return ApiError.BadRequest("不能修改自己的角色");
+
+        var target = await db.FindMembershipAsync(orgId, accountId);
+        if (target is null) return ApiError.NotFound("成员不存在");
+        if (target.Role == OrgRoles.Owner) return ApiError.BadRequest("不能修改创建者角色");
+
+        target.Role = role;
+        await db.SaveChangesAsync(ct);
+        return Results.Json(new { accountId, role });
     }
 
     private static async Task<IResult> LeaveAsync(string orgId, KnotDbContext db, HttpContext ctx, CancellationToken ct)

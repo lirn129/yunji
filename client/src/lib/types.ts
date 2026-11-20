@@ -20,6 +20,7 @@ export interface ItemRow {
   org_id: string
   item_type: 'note' | 'todo'
   payload: string
+  scope: ItemScope
   rev: number
   dirty: boolean
   deleted: boolean
@@ -40,6 +41,8 @@ export interface Attachment {
   size: number
   mime?: string
 }
+
+export type ItemScope = 'org' | 'private'
 
 export interface NotePayload {
   title: string

@@ -234,21 +234,41 @@ fn new_omk() -> String {
     crypto::random_key_b64()
 }
 
+/// scope=private 时用身份派生的个人密钥，其他成员无法解密。
+fn item_root_key(state: &AppState, scope: &str, omk: &str) -> Result<String, String> {
+    if scope == "private" {
+        Ok(crypto::b64_encode(&state.keys()?.personal_key))
+    } else {
+        Ok(omk.to_string())
+    }
+}
+
 #[tauri::command]
-fn seal_item(omk: String, item_id: String, item_type: String, payload: String) -> Result<crypto::SealedItem, String> {
-    crypto::seal_item(&omk, &item_id, &item_type, payload.as_bytes())
+fn seal_item(
+    scope: String,
+    omk: String,
+    item_id: String,
+    item_type: String,
+    payload: String,
+    state: State<'_, AppState>,
+) -> Result<crypto::SealedItem, String> {
+    let root = item_root_key(&state, &scope, &omk)?;
+    crypto::seal_item(&root, &item_id, &item_type, payload.as_bytes())
 }
 
 #[tauri::command]
 fn open_item(
+    scope: String,
     omk: String,
     item_id: String,
     item_type: String,
     wrapped_key: String,
     nonce: String,
     ciphertext: String,
+    state: State<'_, AppState>,
 ) -> Result<String, String> {
-    crypto::open_item(&omk, &item_id, &item_type, &wrapped_key, &nonce, &ciphertext)
+    let root = item_root_key(&state, &scope, &omk)?;
+    crypto::open_item(&root, &item_id, &item_type, &wrapped_key, &nonce, &ciphertext)
 }
 
 #[tauri::command]
@@ -312,6 +332,9 @@ pub fn run() {
             item_list_deleted,
             item_purge,
             trash_empty,
+            write_bundle,
+            archive_seal,
+            archive_open,
             item_get,
             item_save,
             item_delete,
@@ -536,4 +559,59 @@ fn stop_events(state: State<'_, AppState>) -> Result<(), String> {
         handle.abort();
     }
     Ok(())
+}
+
+
+// ------------------------------------------------------------------ export
+
+#[derive(serde::Deserialize)]
+pub struct BundleFile {
+    pub path: String,
+    pub data: String,
+}
+
+/// 把明文导出包（Markdown + 附件）写到用户选择的目录。
+#[tauri::command]
+fn write_bundle(dir: String, files: Vec<BundleFile>) -> Result<usize, String> {
+    let root = std::path::PathBuf::from(&dir);
+    let mut written = 0usize;
+
+    for file in files {
+        let relative = std::path::Path::new(&file.path);
+        if relative.is_absolute()
+            || relative
+                .components()
+                .any(|component| matches!(component, std::path::Component::ParentDir))
+        {
+            return Err(format!("非法导出路径: {}", file.path));
+        }
+
+        let target = root.join(relative);
+        if !target.starts_with(&root) {
+            return Err("导出路径越界".into());
+        }
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+        }
+        let bytes = crypto::b64_decode(&file.data)?;
+        std::fs::write(&target, bytes).map_err(|e| format!("写入失败: {e}"))?;
+        written += 1;
+    }
+
+    Ok(written)
+}
+
+/// 归档用「个人密钥」加密：只有持有同一身份串的设备能打开。
+#[tauri::command]
+fn archive_seal(org_id: String, data: String, state: State<'_, AppState>) -> Result<String, String> {
+    let key = crypto::b64_encode(&state.keys()?.personal_key);
+    let plaintext = crypto::b64_decode(&data)?;
+    Ok(crypto::b64_encode(&crypto::archive_seal(&key, &org_id, &plaintext)?))
+}
+
+#[tauri::command]
+fn archive_open(org_id: String, data: String, state: State<'_, AppState>) -> Result<String, String> {
+    let key = crypto::b64_encode(&state.keys()?.personal_key);
+    let sealed = crypto::b64_decode(&data)?;
+    Ok(crypto::b64_encode(&crypto::archive_open(&key, &org_id, &sealed)?))
 }

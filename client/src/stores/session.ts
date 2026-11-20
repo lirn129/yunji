@@ -10,6 +10,7 @@ import {
   saveReminderLog,
   type ReminderLogEntry,
 } from '../lib/reminders'
+import { readArchiveFile, restoreArchive } from '../lib/export'
 import { nextOccurrence, normalizeRepeat, toLocalInput } from '../lib/repeat'
 import { syncOrg } from '../lib/sync'
 import type { IdentityInfo, ItemRow, NotePayload, OrgRow, TodoPayload, TodoView } from '../lib/types'
@@ -22,6 +23,7 @@ let syncTimer: number | undefined
 let pollTimer: number | undefined
 let reminderTimer: number | undefined
 let undoTimer: number | undefined
+let lastTodoRefresh = 0
 
 function emptyNote(): NotePayload {
   return { title: '', body: '', tags: [], attachments: [], pinned: false }
@@ -306,6 +308,25 @@ export const useSession = defineStore('session', {
       await api.removeMember(org.org_id, accountId)
     },
 
+    async setMemberRole(accountId: string, role: string) {
+      const org = this.currentOrg
+      if (!org) return
+      await api.setMemberRole(org.org_id, accountId, role)
+    },
+
+    /** 从 .knotbak 导入为新组织（重新封装附件），返回新组织 ID。 */
+    async importArchive(): Promise<string | null> {
+      const picked = await readArchiveFile()
+      if (!picked) return null
+      const orgId = await restoreArchive(picked.archive)
+      this.orgs = await invoke<OrgRow[]>('org_list')
+      const org = this.orgs.find((o) => o.org_id === orgId)
+      if (org) await this.backupOrgKey(org)
+      await this.selectOrg(orgId)
+      this.status = `已导入 ${picked.archive.items.length} 条记录`
+      return orgId
+    },
+
     async revokeInvite(inviteId: string) {
       const org = this.currentOrg
       if (!org) return
@@ -392,6 +413,7 @@ export const useSession = defineStore('session', {
 
       todos.sort((a, b) => (a.dueTs ?? Number.MAX_SAFE_INTEGER) - (b.dueTs ?? Number.MAX_SAFE_INTEGER))
       this.allTodos = todos
+      lastTodoRefresh = Date.now()
     },
 
     /** 在聚合视图里勾选完成，写回对应组织的条目。 */
@@ -492,7 +514,8 @@ export const useSession = defineStore('session', {
     startReminderTimer() {
       window.clearInterval(reminderTimer)
       const tick = async () => {
-        await this.loadAllTodos()
+        // 全量重建每 5 分钟一次，其余分钟直接复用内存索引
+        if (Date.now() - lastTodoRefresh > 5 * 60_000) await this.loadAllTodos()
         try {
           const fired = await fireDueReminders(this.allTodos)
           if (fired.length > 0) {
@@ -570,6 +593,7 @@ export const useSession = defineStore('session', {
         org_id: this.currentOrgId,
         item_type: type,
         payload,
+        scope: 'org',
         rev: 0,
         dirty: true,
         deleted: false,

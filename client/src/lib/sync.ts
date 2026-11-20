@@ -18,20 +18,30 @@ function now(): string {
   return new Date().toISOString()
 }
 
-/** 解密远端条目；返回 null 表示当前密钥无法解开（例如密钥已轮换）。 */
-async function openRemote(org: OrgRow, remote: RemoteItem): Promise<string | null> {
-  try {
-    return await invoke<string>('open_item', {
-      omk: org.omk,
-      itemId: remote.itemId,
-      itemType: remote.type,
-      wrappedKey: remote.wrappedKey,
-      nonce: remote.nonce,
-      ciphertext: remote.ciphertext,
-    })
-  } catch {
-    return null
+interface Opened {
+  payload: string
+  scope: 'org' | 'private'
+}
+
+/** 依次用组织密钥、个人密钥尝试解密；都失败说明无权查看。 */
+async function openRemote(org: OrgRow, remote: RemoteItem): Promise<Opened | null> {
+  for (const scope of ['org', 'private'] as const) {
+    try {
+      const payload = await invoke<string>('open_item', {
+        scope,
+        omk: org.omk,
+        itemId: remote.itemId,
+        itemType: remote.type,
+        wrappedKey: remote.wrappedKey,
+        nonce: remote.nonce,
+        ciphertext: remote.ciphertext,
+      })
+      return { payload, scope }
+    } catch {
+      // 换下一种密钥
+    }
   }
+  return null
 }
 
 async function applyRemote(org: OrgRow, remote: RemoteItem): Promise<void> {
@@ -49,8 +59,8 @@ async function applyRemote(org: OrgRow, remote: RemoteItem): Promise<void> {
   // 自己设备的写回不需要覆盖本地（可能已有更新的编辑）
   if (remote.deviceId === deviceId() && local) return
 
-  const payload = await openRemote(org, remote)
-  if (payload === null) return
+  const opened = await openRemote(org, remote)
+  if (opened === null) return
 
   // 本地有未推送的修改时，先把本地版本存为冲突副本，避免丢数据
   if (local?.dirty && local.rev !== remote.rev) {
@@ -71,7 +81,8 @@ async function applyRemote(org: OrgRow, remote: RemoteItem): Promise<void> {
       item_id: remote.itemId,
       org_id: org.org_id,
       item_type: remote.type,
-      payload,
+      payload: opened.payload,
+      scope: opened.scope,
       rev: remote.rev,
       dirty: false,
       deleted: false,
@@ -93,15 +104,16 @@ function withConflictTitle(payload: string, label: string): string {
 /** 409：保留远端版本，把本地内容另存为冲突副本，等待下次同步推送。 */
 async function resolveConflict(org: OrgRow, local: ItemRow): Promise<void> {
   const remote = await api.getItem(org.org_id, local.item_id)
-  const remotePayload = await openRemote(org, remote.data)
+  const opened = await openRemote(org, remote.data)
 
-  if (remotePayload !== null) {
+  if (opened !== null) {
     await invoke('item_save', {
       item: {
         item_id: local.item_id,
         org_id: org.org_id,
         item_type: remote.data.type,
-        payload: remotePayload,
+        payload: opened.payload,
+        scope: opened.scope,
         rev: remote.data.rev,
         dirty: false,
         deleted: false,
@@ -117,6 +129,7 @@ async function resolveConflict(org: OrgRow, local: ItemRow): Promise<void> {
     org_id: org.org_id,
     item_type: local.item_type,
     payload: withConflictTitle(local.payload, '冲突副本'),
+    scope: local.scope ?? 'org',
     rev: 0,
     dirty: true,
     deleted: false,
@@ -142,6 +155,7 @@ export async function syncOrg(org: OrgRow): Promise<SyncResult> {
         }
       } else {
         const sealed = await invoke<Sealed>('seal_item', {
+          scope: item.scope ?? 'org',
           omk: org.omk,
           itemId: item.item_id,
           itemType: item.item_type,

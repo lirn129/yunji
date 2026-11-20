@@ -2,11 +2,13 @@
 import { computed, onMounted, ref } from 'vue'
 import { useSession } from './stores/session'
 import { api, errorMessage, serverUrl, setServerUrl } from './lib/api'
+import { exportArchive, exportPlaintext } from './lib/export'
 import type { InviteRow, ItemRow, OrgDetail, TodoView } from './lib/types'
 import SetupView from './components/SetupView.vue'
 import NoteEditor from './components/NoteEditor.vue'
 import TodoEditor from './components/TodoEditor.vue'
 import Modal from './components/Modal.vue'
+import VirtualList from './components/VirtualList.vue'
 
 const session = useSession()
 
@@ -38,6 +40,8 @@ const renameInput = ref('')
 const devices = ref<Array<{ id: string; name: string; platform: string; lastSeenAt: string; revoked: boolean }>>([])
 const confirmLeave = ref(false)
 const confirmDelete = ref(false)
+const confirmPlain = ref(false)
+const exporting = ref(false)
 const toast = ref('')
 
 const accountLabel = computed(() => {
@@ -134,6 +138,9 @@ function dueLabel(todo: TodoView): string {
   return `${date.toLocaleDateString()} ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
 }
 
+/** 列表超过 120 条才启用虚拟滚动，避免小列表出现空白。 */
+const virtualize = computed(() => filteredItems.value.length > 120)
+
 const todoGroups = computed(() => {
   const now = Date.now()
   const start = new Date()
@@ -225,6 +232,68 @@ async function openMembers() {
   members.value = []
   invites.value = []
   await Promise.all([loadMembers(), loadInvites()])
+}
+
+async function exportPlain() {
+  const org = session.currentOrg
+  if (!org) return
+  if (!confirmPlain.value) {
+    confirmPlain.value = true
+    window.setTimeout(() => (confirmPlain.value = false), 6000)
+    return
+  }
+  confirmPlain.value = false
+  exporting.value = true
+  modalError.value = ''
+  try {
+    const result = await exportPlaintext(org)
+    if (result) flash(`已导出 ${result.files} 个文件到 ${result.target}`)
+  } catch (error) {
+    modalError.value = errorMessage(error)
+  } finally {
+    exporting.value = false
+  }
+}
+
+async function exportEncrypted() {
+  const org = session.currentOrg
+  if (!org) return
+  exporting.value = true
+  modalError.value = ''
+  try {
+    const result = await exportArchive(org)
+    if (result) flash(`归档已保存：${result.target}`)
+  } catch (error) {
+    modalError.value = errorMessage(error)
+  } finally {
+    exporting.value = false
+  }
+}
+
+async function importArchive() {
+  exporting.value = true
+  modalError.value = ''
+  try {
+    const orgId = await session.importArchive()
+    if (!orgId) return
+    showOrgSettings.value = false
+    flash('导入完成，正在同步…')
+  } catch (error) {
+    modalError.value = errorMessage(error)
+  } finally {
+    exporting.value = false
+  }
+}
+
+async function changeRole(accountId: string, role: string) {
+  modalError.value = ''
+  try {
+    await session.setMemberRole(accountId, role)
+    await loadMembers()
+    flash('角色已更新')
+  } catch (error) {
+    modalError.value = errorMessage(error)
+  }
 }
 
 async function openTrash() {
@@ -509,7 +578,40 @@ async function logout() {
         <span v-if="query" class="search-count">{{ filteredItems.length }}/{{ session.items.length }}</span>
       </div>
 
-      <div class="items">
+      <div v-if="session.items.length === 0" class="items">
+        <p class="empty-hint">这里还没有内容</p>
+      </div>
+      <div v-else-if="filteredItems.length === 0" class="items">
+        <p class="empty-hint">没有匹配「{{ query }}」的内容</p>
+      </div>
+      <VirtualList v-else-if="virtualize" :count="filteredItems.length" :item-height="76" class="items">
+        <template #default="{ start, end }">
+          <button
+            v-for="item in filteredItems.slice(start, end)"
+            :key="item.item_id"
+            class="item tall"
+            :class="{ active: item.item_id === session.selectedItemId }"
+            @click="session.selectedItemId = item.item_id"
+          >
+            <span class="item-icon">{{ item.item_type === 'todo' ? '☑' : '✎' }}</span>
+            <span class="item-main">
+              <span class="item-title">
+                <span v-if="isPinned(item)" class="pin">📌</span>
+                <span v-if="item.scope === 'private'" class="pin" title="仅自己可见">🔒</span>{{ titleOf(item) }}
+              </span>
+              <span class="item-preview">{{ previewOf(item) }}</span>
+              <span v-if="tagsOf(item).length" class="item-tags">
+                <span v-for="tag in tagsOf(item).slice(0, 3)" :key="tag" class="item-tag">#{{ tag }}</span>
+              </span>
+            </span>
+            <span class="item-meta">
+              {{ shortDate(item.updated_at) }}
+              <span v-if="item.dirty" class="dot" title="待同步" />
+            </span>
+          </button>
+        </template>
+      </VirtualList>
+      <div v-else class="items">
         <button
           v-for="item in filteredItems"
           :key="item.item_id"
@@ -520,7 +622,8 @@ async function logout() {
           <span class="item-icon">{{ item.item_type === 'todo' ? '☑' : '✎' }}</span>
           <span class="item-main">
             <span class="item-title">
-              <span v-if="isPinned(item)" class="pin">📌</span>{{ titleOf(item) }}
+              <span v-if="isPinned(item)" class="pin">📌</span>
+              <span v-if="item.scope === 'private'" class="pin" title="仅自己可见">🔒</span>{{ titleOf(item) }}
             </span>
             <span class="item-preview">{{ previewOf(item) }}</span>
             <span v-if="tagsOf(item).length" class="item-tags">
@@ -532,8 +635,6 @@ async function logout() {
             <span v-if="item.dirty" class="dot" title="待同步" />
           </span>
         </button>
-        <p v-if="session.items.length === 0" class="empty-hint">这里还没有内容</p>
-        <p v-else-if="filteredItems.length === 0" class="empty-hint">没有匹配「{{ query }}」的内容</p>
       </div>
 
       <footer>
@@ -624,7 +725,16 @@ async function logout() {
           <span>{{ m.displayName || '匿名成员' }}</span>
           <span class="mono">{{ m.accountId.slice(0, 6) }}…{{ m.accountId.slice(-4) }}</span>
         </span>
-        <span class="role-pill">{{ m.role === 'owner' ? '创建者' : m.role === 'admin' ? '管理员' : '成员' }}</span>
+        <select
+          v-if="isOwner && m.role !== 'owner'"
+          class="role-select"
+          :value="m.role"
+          @change="changeRole(m.accountId, ($event.target as HTMLSelectElement).value)"
+        >
+          <option value="member">成员</option>
+          <option value="admin">管理员</option>
+        </select>
+        <span v-else class="role-pill">{{ m.role === 'owner' ? '创建者' : m.role === 'admin' ? '管理员' : '成员' }}</span>
         <button
           v-if="canManage && m.role !== 'owner' && m.accountId !== session.identity?.account_id"
           class="mini danger"
@@ -678,6 +788,22 @@ async function logout() {
     <label class="field-label">组织名称</label>
     <input v-model="renameInput" class="field" :disabled="!canManage" />
     <button class="submit" :disabled="busy || !canManage" @click="saveRename">保存名称</button>
+
+    <div class="divider" />
+
+    <label class="field-label">导出与备份</label>
+    <button class="submit secondary" :disabled="exporting" @click="exportPlain">
+      {{ confirmPlain ? '再次点击：导出明文（有泄露风险）' : '导出明文 Markdown…' }}
+    </button>
+    <button class="submit secondary" :disabled="exporting" @click="exportEncrypted">
+      导出加密归档 .knotbak
+    </button>
+    <button class="submit secondary" :disabled="exporting" @click="importArchive">
+      从归档导入为新组织
+    </button>
+    <p class="tip">
+      明文导出会解密后写入你选择的目录；加密归档只有持有同一身份串的设备能打开。
+    </p>
 
     <div class="divider" />
 
@@ -1141,6 +1267,12 @@ h2 {
   background: var(--accent-soft);
 }
 
+.item.tall {
+  height: 76px;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
 .item-icon {
   color: var(--text-faint);
   font-size: 12px;
@@ -1458,6 +1590,15 @@ h2 {
   min-width: 0;
 }
 
+.role-select {
+  font-size: 11.5px;
+  color: var(--text-soft);
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 6px;
+}
+
 .role-pill {
   font-size: 11px;
   color: var(--text-faint);
@@ -1501,6 +1642,20 @@ h2 {
   .shell {
     grid-template-columns: 1fr;
     grid-template-rows: auto 1fr;
+    height: 100dvh;
+  }
+
+  .sidebar {
+    padding-left: max(10px, env(safe-area-inset-left));
+    padding-right: max(10px, env(safe-area-inset-right));
+  }
+
+  .list header {
+    padding-top: max(12px, env(safe-area-inset-top));
+  }
+
+  .list footer {
+    padding-bottom: max(8px, env(safe-area-inset-bottom));
   }
 
   .sidebar {
