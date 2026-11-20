@@ -55,6 +55,7 @@ function isOverdue(entry: { done: boolean; due?: string | null }): boolean {
 }
 
 async function toggleScope() {
+  if (readOnly.value) return requestUnlock()
   scope.value = scope.value === 'org' ? 'private' : 'org'
   window.clearTimeout(timer)
   await flush()
@@ -62,6 +63,7 @@ async function toggleScope() {
 }
 
 function togglePin() {
+  if (readOnly.value) return requestUnlock()
   draft.pinned = !draft.pinned
   scheduleSave()
 }
@@ -97,6 +99,13 @@ const {
   relock,
 } = useEditLock(draft, flush)
 
+/** 只拦截“修改”动作；选中与复制不受影响。 */
+function blockEdit(event: Event) {
+  if (!readOnly.value) return
+  event.preventDefault()
+  requestUnlock()
+}
+
 function onToggleClick(event: MouseEvent) {
   if (readOnly.value) {
     event.preventDefault()
@@ -114,6 +123,7 @@ function addItem() {
 }
 
 function removeItem(id: string) {
+  if (readOnly.value) return requestUnlock()
   draft.items = draft.items.filter((i) => i.id !== id)
   scheduleSave()
 }
@@ -156,7 +166,7 @@ onBeforeUnmount(() => {
       <span class="state">{{ saved ? '已保存' : '编辑中…' }}</span>
       <span class="count">剩余 {{ remaining }} / {{ draft.items.length }}</span>
       <span v-if="hint" class="hint">{{ hint }}</span>
-      <button class="pin-toggle" :class="{ on: draft.pinned }" :disabled="readOnly" @click="togglePin">
+      <button class="pin-toggle" :class="{ on: draft.pinned }" @click="togglePin">
         {{ draft.pinned ? '📌 已置顶' : '📌 置顶' }}
       </button>
       <button class="meta-btn" @click="showAcl = true">权限</button>
@@ -164,12 +174,7 @@ onBeforeUnmount(() => {
       <button v-if="!editLocked" class="meta-btn" @click="lockEditing">🔒 锁定编辑</button>
       <button v-else class="meta-btn locked" @click="requestUnlock">🔓 已锁定</button>
       <button class="meta-btn" @click="showLock = true">{{ item.locked ? '🔑 密码' : '🔒 加密' }}</button>
-      <button
-        class="scope-toggle"
-        :class="{ on: scope === 'private' }"
-        :disabled="readOnly"
-        @click="toggleScope"
-      >
+      <button class="scope-toggle" :class="{ on: scope === 'private' }" @click="toggleScope">
         {{ scope === 'private' ? '🔒 仅自己' : '👥 组织可见' }}
       </button>
       <button class="danger" @click="remove">{{ confirming ? '确认删除？' : '删除' }}</button>
@@ -193,7 +198,7 @@ onBeforeUnmount(() => {
       placeholder="待办清单标题"
       :readonly="readOnly"
       @input="scheduleSave"
-      @click="requestUnlock"
+      @beforeinput="blockEdit"
     />
 
     <div class="todos">
@@ -210,7 +215,7 @@ onBeforeUnmount(() => {
           placeholder="要做的事…"
           :readonly="readOnly"
           @input="scheduleSave"
-          @click="requestUnlock"
+          @beforeinput="blockEdit"
         />
         <input v-model="entry.due" type="datetime-local" class="due" :disabled="readOnly" @change="scheduleSave" />
         <select v-model="entry.repeat" class="repeat" :disabled="readOnly" @change="scheduleSave">
@@ -218,7 +223,7 @@ onBeforeUnmount(() => {
             {{ option.label }}
           </option>
         </select>
-        <button class="remove" :disabled="readOnly" @click="removeItem(entry.id)">✕</button>
+        <button class="remove" @click="removeItem(entry.id)">✕</button>
       </div>
       <button class="add" @click="addItem">＋ 添加一项</button>
     </div>

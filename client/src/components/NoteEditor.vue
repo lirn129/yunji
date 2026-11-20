@@ -88,7 +88,15 @@ const {
   relock,
 } = useEditLock(draft, flush)
 
+/** 只拦截“修改”动作；点击、拖选、复制不受影响。 */
+function blockEdit(event: Event) {
+  if (!readOnly.value) return
+  event.preventDefault()
+  requestUnlock()
+}
+
 async function toggleScope() {
+  if (readOnly.value) return requestUnlock()
   scope.value = scope.value === 'org' ? 'private' : 'org'
   window.clearTimeout(timer)
   await flush()
@@ -96,6 +104,7 @@ async function toggleScope() {
 }
 
 function togglePin() {
+  if (readOnly.value) return requestUnlock()
   draft.pinned = !draft.pinned
   scheduleSave()
 }
@@ -120,6 +129,7 @@ function onTagKey(event: KeyboardEvent) {
 }
 
 function removeTag(tag: string) {
+  if (readOnly.value) return requestUnlock()
   draft.tags = draft.tags.filter((t) => t !== tag)
   scheduleSave()
 }
@@ -158,6 +168,7 @@ function openZoom(attachment: Attachment) {
 }
 
 async function addAttachment() {
+  if (readOnly.value) return requestUnlock()
   const org = session.currentOrg
   if (!org) return
   attachmentError.value = ''
@@ -205,6 +216,7 @@ async function downloadAttachment(attachment: Attachment) {
 }
 
 async function removeAttachment(attachment: Attachment) {
+  if (readOnly.value) return requestUnlock()
   draft.attachments = (draft.attachments ?? []).filter((a) => a.id !== attachment.id)
   scheduleSave()
   const org = session.currentOrg
@@ -254,7 +266,7 @@ onBeforeUnmount(() => {
         <button :class="{ active: mode === 'preview' }" @click="mode = 'preview'">预览</button>
       </div>
 
-      <button class="pin-toggle" :class="{ on: draft.pinned }" :disabled="readOnly" @click="togglePin">
+      <button class="pin-toggle" :class="{ on: draft.pinned }" @click="togglePin">
         {{ draft.pinned ? '📌 已置顶' : '📌 置顶' }}
       </button>
       <button class="meta-btn" @click="showAcl = true">权限</button>
@@ -262,12 +274,7 @@ onBeforeUnmount(() => {
       <button v-if="!editLocked" class="meta-btn" @click="lockEditing">🔒 锁定编辑</button>
       <button v-else class="meta-btn locked" @click="requestUnlock">🔓 已锁定</button>
       <button class="meta-btn" @click="showLock = true">{{ item.locked ? '🔑 密码' : '🔒 加密' }}</button>
-      <button
-        class="scope-toggle"
-        :class="{ on: scope === 'private' }"
-        :disabled="readOnly"
-        @click="toggleScope"
-      >
+      <button class="scope-toggle" :class="{ on: scope === 'private' }" @click="toggleScope">
         {{ scope === 'private' ? '🔒 仅自己' : '👥 组织可见' }}
       </button>
       <button class="danger" @click="remove">{{ confirming ? '确认删除？' : '删除' }}</button>
@@ -291,13 +298,13 @@ onBeforeUnmount(() => {
       placeholder="无标题"
       :readonly="readOnly"
       @input="scheduleSave"
-      @click="requestUnlock"
+      @beforeinput="blockEdit"
     />
 
     <div class="tags">
       <span v-for="tag in draft.tags" :key="tag" class="tag">
         #{{ tag }}
-        <button class="tag-x" :disabled="readOnly" @click="removeTag(tag)">✕</button>
+        <button class="tag-x" @click="removeTag(tag)">✕</button>
       </span>
       <input
         v-model="tagInput"
@@ -305,7 +312,7 @@ onBeforeUnmount(() => {
         placeholder="添加标签，回车确认"
         :readonly="readOnly"
         @keydown="onTagKey"
-        @click="requestUnlock"
+        @beforeinput="blockEdit"
         @blur="addTag"
       />
     </div>
@@ -318,14 +325,14 @@ onBeforeUnmount(() => {
       spellcheck="false"
       :readonly="readOnly"
       @input="scheduleSave"
-      @click="requestUnlock"
+      @beforeinput="blockEdit"
     />
     <div v-else class="preview markdown-body" @click="onPreviewClick" v-html="previewHtml" />
 
     <div class="attach">
       <div class="attach-head">
         <span>附件 {{ draft.attachments?.length ?? 0 }}</span>
-        <button class="attach-add" :disabled="attaching || readOnly" @click="addAttachment">
+        <button class="attach-add" :disabled="attaching" @click="addAttachment">
           {{ attaching ? '加密上传中…' : '＋ 添加附件' }}
         </button>
       </div>
@@ -347,7 +354,7 @@ onBeforeUnmount(() => {
         <span class="attach-name">{{ attachment.name }}</span>
         <span class="attach-size">{{ formatSize(attachment.size) }}</span>
         <button @click="downloadAttachment(attachment)">保存</button>
-        <button class="attach-remove" :disabled="readOnly" @click="removeAttachment(attachment)">✕</button>
+        <button class="attach-remove" @click="removeAttachment(attachment)">✕</button>
       </div>
 
       <p v-if="attachmentError" class="attach-error">{{ attachmentError }}</p>
