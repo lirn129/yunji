@@ -52,6 +52,8 @@ export interface NotePayload {
   tags: string[]
   attachments?: Attachment[]
   pinned?: boolean
+  /** 防误改锁：为 true 时默认只读 */
+  editingLocked?: boolean
 }
 
 export interface TodoPayload {
@@ -59,6 +61,7 @@ export interface TodoPayload {
   items: TodoEntry[]
   pinned?: boolean
   tags?: string[]
+  editingLocked?: boolean
 }
 
 export type Payload = NotePayload | TodoPayload

@@ -3,9 +3,11 @@ import { computed, onBeforeUnmount, reactive, ref } from 'vue'
 import type { ItemRow, ItemScope, TodoEntry, TodoPayload } from '../lib/types'
 import { REPEAT_OPTIONS, nextOccurrence, normalizeRepeat } from '../lib/repeat'
 import { useSession } from '../stores/session'
+import { useEditLock } from '../lib/editLock'
 import ItemPermissions from './ItemPermissions.vue'
 import ItemHistory from './ItemHistory.vue'
 import PasswordMenu from './PasswordMenu.vue'
+import LockConfirm from './LockConfirm.vue'
 
 const props = defineProps<{ item: ItemRow }>()
 const session = useSession()
@@ -27,6 +29,7 @@ function parse(payload: string): TodoPayload {
         repeat: normalizeRepeat(entry.repeat),
       })),
       pinned: parsed.pinned ?? false,
+      editingLocked: parsed.editingLocked ?? false,
     }
   } catch {
     return { title: '', items: [], pinned: false }
@@ -64,6 +67,7 @@ function togglePin() {
 }
 
 function scheduleSave() {
+  if (readOnly.value) return
   saved.value = false
   window.clearTimeout(timer)
   timer = window.setTimeout(flush, 400)
@@ -81,7 +85,30 @@ async function flush() {
   saved.value = true
 }
 
+const {
+  locked: editLocked,
+  readOnly,
+  confirming: lockConfirming,
+  lock: lockEditing,
+  removeLock,
+  requestUnlock,
+  confirmUnlock,
+  cancelUnlock,
+  relock,
+} = useEditLock(draft, flush)
+
+function onToggleClick(event: MouseEvent) {
+  if (readOnly.value) {
+    event.preventDefault()
+    requestUnlock()
+  }
+}
+
 function addItem() {
+  if (readOnly.value) {
+    requestUnlock()
+    return
+  }
   draft.items.push({ id: crypto.randomUUID(), text: '', done: false, due: null })
   scheduleSave()
 }
@@ -92,6 +119,7 @@ function removeItem(id: string) {
 }
 
 function toggle(entry: TodoEntry) {
+  if (readOnly.value) return
   const repeat = normalizeRepeat(entry.repeat)
   if (!entry.done && repeat !== 'none') {
     // 重复待办：完成即顺延到下一次
@@ -128,19 +156,45 @@ onBeforeUnmount(() => {
       <span class="state">{{ saved ? '已保存' : '编辑中…' }}</span>
       <span class="count">剩余 {{ remaining }} / {{ draft.items.length }}</span>
       <span v-if="hint" class="hint">{{ hint }}</span>
-      <button class="pin-toggle" :class="{ on: draft.pinned }" @click="togglePin">
+      <button class="pin-toggle" :class="{ on: draft.pinned }" :disabled="readOnly" @click="togglePin">
         {{ draft.pinned ? '📌 已置顶' : '📌 置顶' }}
       </button>
       <button class="meta-btn" @click="showAcl = true">权限</button>
       <button class="meta-btn" @click="showHistory = true">历史</button>
+      <button v-if="!editLocked" class="meta-btn" @click="lockEditing">🔒 锁定编辑</button>
+      <button v-else class="meta-btn locked" @click="requestUnlock">🔓 已锁定</button>
       <button class="meta-btn" @click="showLock = true">{{ item.locked ? '🔑 密码' : '🔒 加密' }}</button>
-      <button class="scope-toggle" :class="{ on: scope === 'private' }" @click="toggleScope">
+      <button
+        class="scope-toggle"
+        :class="{ on: scope === 'private' }"
+        :disabled="readOnly"
+        @click="toggleScope"
+      >
         {{ scope === 'private' ? '🔒 仅自己' : '👥 组织可见' }}
       </button>
       <button class="danger" @click="remove">{{ confirming ? '确认删除？' : '删除' }}</button>
     </header>
 
-    <input v-model="draft.title" class="title" placeholder="待办清单标题" @input="scheduleSave" />
+    <div v-if="editLocked" class="lock-banner">
+      <template v-if="readOnly">
+        <span>🔒 已锁定编辑，防止误改</span>
+        <button @click="requestUnlock">临时解锁</button>
+        <button class="link" @click="removeLock">取消锁定</button>
+      </template>
+      <template v-else>
+        <span>🔓 已临时解锁，离开该条目后自动重新锁定</span>
+        <button @click="relock">重新锁定</button>
+      </template>
+    </div>
+
+    <input
+      v-model="draft.title"
+      class="title"
+      placeholder="待办清单标题"
+      :readonly="readOnly"
+      @input="scheduleSave"
+      @click="requestUnlock"
+    />
 
     <div class="todos">
       <div
@@ -149,21 +203,29 @@ onBeforeUnmount(() => {
         class="todo"
         :class="{ done: entry.done, overdue: isOverdue(entry) }"
       >
-        <input type="checkbox" :checked="entry.done" @change="toggle(entry)" />
-        <input v-model="entry.text" class="todo-text" placeholder="要做的事…" @input="scheduleSave" />
-        <input v-model="entry.due" type="datetime-local" class="due" @change="scheduleSave" />
-        <select v-model="entry.repeat" class="repeat" @change="scheduleSave">
+        <input type="checkbox" :checked="entry.done" @click="onToggleClick($event)" @change="toggle(entry)" />
+        <input
+          v-model="entry.text"
+          class="todo-text"
+          placeholder="要做的事…"
+          :readonly="readOnly"
+          @input="scheduleSave"
+          @click="requestUnlock"
+        />
+        <input v-model="entry.due" type="datetime-local" class="due" :disabled="readOnly" @change="scheduleSave" />
+        <select v-model="entry.repeat" class="repeat" :disabled="readOnly" @change="scheduleSave">
           <option v-for="option in REPEAT_OPTIONS" :key="option.value" :value="option.value">
             {{ option.label }}
           </option>
         </select>
-        <button class="remove" @click="removeItem(entry.id)">✕</button>
+        <button class="remove" :disabled="readOnly" @click="removeItem(entry.id)">✕</button>
       </div>
       <button class="add" @click="addItem">＋ 添加一项</button>
     </div>
 
     <ItemPermissions v-if="showAcl" :item="item" @close="showAcl = false" />
     <ItemHistory v-if="showHistory" :item="item" @close="showHistory = false" />
+    <LockConfirm v-if="lockConfirming" @confirm="confirmUnlock" @cancel="cancelUnlock" />
     <PasswordMenu
       v-if="showLock"
       :item="item"
@@ -213,6 +275,49 @@ onBeforeUnmount(() => {
 .meta-btn:hover {
   background: var(--bg-hover);
   color: var(--text);
+}
+
+.meta-btn.locked {
+  color: #b45309;
+  background: #fef3c7;
+}
+
+@media (prefers-color-scheme: dark) {
+  .meta-btn.locked {
+    color: #fcd34d;
+    background: #451a03;
+  }
+}
+
+.meta-btn:disabled,
+.pin-toggle:disabled,
+.scope-toggle:disabled,
+.remove:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.lock-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-soft);
+  background: var(--bg-soft);
+  border: 1px dashed var(--border);
+  border-radius: 9px;
+  padding: 7px 12px;
+  margin-bottom: 10px;
+}
+
+.lock-banner button {
+  color: var(--accent);
+  font-size: 12px;
+}
+
+.lock-banner .link {
+  color: var(--text-faint);
 }
 
 .pin-toggle {

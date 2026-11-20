@@ -8,9 +8,11 @@ import { api, downloadBlob, errorMessage, uploadBlob } from '../lib/api'
 import { b64ToBlobUrl, formatSize, isImageMime, mimeFromName } from '../lib/files'
 import { renderMarkdown } from '../lib/markdown'
 import { useSession } from '../stores/session'
+import { useEditLock } from '../lib/editLock'
 import ItemPermissions from './ItemPermissions.vue'
 import ItemHistory from './ItemHistory.vue'
 import PasswordMenu from './PasswordMenu.vue'
+import LockConfirm from './LockConfirm.vue'
 
 const props = defineProps<{ item: ItemRow }>()
 const session = useSession()
@@ -24,6 +26,7 @@ function parse(payload: string): NotePayload {
       tags: parsed.tags ?? [],
       attachments: parsed.attachments ?? [],
       pinned: parsed.pinned ?? false,
+      editingLocked: parsed.editingLocked ?? false,
     }
   } catch {
     return { title: '', body: '', tags: [], attachments: [], pinned: false }
@@ -55,6 +58,7 @@ const fileAttachments = computed(() =>
 )
 
 function scheduleSave() {
+  if (readOnly.value) return
   saved.value = false
   window.clearTimeout(timer)
   timer = window.setTimeout(flush, 400)
@@ -71,6 +75,18 @@ async function flush() {
   await session.saveItem(item)
   saved.value = true
 }
+
+const {
+  locked: editLocked,
+  readOnly,
+  confirming: lockConfirming,
+  lock: lockEditing,
+  removeLock,
+  requestUnlock,
+  confirmUnlock,
+  cancelUnlock,
+  relock,
+} = useEditLock(draft, flush)
 
 async function toggleScope() {
   scope.value = scope.value === 'org' ? 'private' : 'org'
@@ -238,30 +254,58 @@ onBeforeUnmount(() => {
         <button :class="{ active: mode === 'preview' }" @click="mode = 'preview'">预览</button>
       </div>
 
-      <button class="pin-toggle" :class="{ on: draft.pinned }" @click="togglePin">
+      <button class="pin-toggle" :class="{ on: draft.pinned }" :disabled="readOnly" @click="togglePin">
         {{ draft.pinned ? '📌 已置顶' : '📌 置顶' }}
       </button>
       <button class="meta-btn" @click="showAcl = true">权限</button>
       <button class="meta-btn" @click="showHistory = true">历史</button>
+      <button v-if="!editLocked" class="meta-btn" @click="lockEditing">🔒 锁定编辑</button>
+      <button v-else class="meta-btn locked" @click="requestUnlock">🔓 已锁定</button>
       <button class="meta-btn" @click="showLock = true">{{ item.locked ? '🔑 密码' : '🔒 加密' }}</button>
-      <button class="scope-toggle" :class="{ on: scope === 'private' }" @click="toggleScope">
+      <button
+        class="scope-toggle"
+        :class="{ on: scope === 'private' }"
+        :disabled="readOnly"
+        @click="toggleScope"
+      >
         {{ scope === 'private' ? '🔒 仅自己' : '👥 组织可见' }}
       </button>
       <button class="danger" @click="remove">{{ confirming ? '确认删除？' : '删除' }}</button>
     </header>
 
-    <input v-model="draft.title" class="title" placeholder="无标题" @input="scheduleSave" />
+    <div v-if="editLocked" class="lock-banner">
+      <template v-if="readOnly">
+        <span>🔒 已锁定编辑，防止误改</span>
+        <button @click="requestUnlock">临时解锁</button>
+        <button class="link" @click="removeLock">取消锁定</button>
+      </template>
+      <template v-else>
+        <span>🔓 已临时解锁，离开该条目后自动重新锁定</span>
+        <button @click="relock">重新锁定</button>
+      </template>
+    </div>
+
+    <input
+      v-model="draft.title"
+      class="title"
+      placeholder="无标题"
+      :readonly="readOnly"
+      @input="scheduleSave"
+      @click="requestUnlock"
+    />
 
     <div class="tags">
       <span v-for="tag in draft.tags" :key="tag" class="tag">
         #{{ tag }}
-        <button class="tag-x" @click="removeTag(tag)">✕</button>
+        <button class="tag-x" :disabled="readOnly" @click="removeTag(tag)">✕</button>
       </span>
       <input
         v-model="tagInput"
         class="tag-input"
         placeholder="添加标签，回车确认"
+        :readonly="readOnly"
         @keydown="onTagKey"
+        @click="requestUnlock"
         @blur="addTag"
       />
     </div>
@@ -272,14 +316,16 @@ onBeforeUnmount(() => {
       class="body"
       placeholder="开始写点什么…支持 Markdown，可切到「预览」查看效果"
       spellcheck="false"
+      :readonly="readOnly"
       @input="scheduleSave"
+      @click="requestUnlock"
     />
     <div v-else class="preview markdown-body" @click="onPreviewClick" v-html="previewHtml" />
 
     <div class="attach">
       <div class="attach-head">
         <span>附件 {{ draft.attachments?.length ?? 0 }}</span>
-        <button class="attach-add" :disabled="attaching" @click="addAttachment">
+        <button class="attach-add" :disabled="attaching || readOnly" @click="addAttachment">
           {{ attaching ? '加密上传中…' : '＋ 添加附件' }}
         </button>
       </div>
@@ -301,7 +347,7 @@ onBeforeUnmount(() => {
         <span class="attach-name">{{ attachment.name }}</span>
         <span class="attach-size">{{ formatSize(attachment.size) }}</span>
         <button @click="downloadAttachment(attachment)">保存</button>
-        <button class="attach-remove" @click="removeAttachment(attachment)">✕</button>
+        <button class="attach-remove" :disabled="readOnly" @click="removeAttachment(attachment)">✕</button>
       </div>
 
       <p v-if="attachmentError" class="attach-error">{{ attachmentError }}</p>
@@ -309,6 +355,7 @@ onBeforeUnmount(() => {
 
     <ItemPermissions v-if="showAcl" :item="item" @close="showAcl = false" />
     <ItemHistory v-if="showHistory" :item="item" @close="showHistory = false" />
+    <LockConfirm v-if="lockConfirming" @confirm="confirmUnlock" @cancel="cancelUnlock" />
     <PasswordMenu
       v-if="showLock"
       :item="item"
@@ -392,6 +439,48 @@ onBeforeUnmount(() => {
 .meta-btn:hover {
   background: var(--bg-hover);
   color: var(--text);
+}
+
+.meta-btn.locked {
+  color: #b45309;
+  background: #fef3c7;
+}
+
+@media (prefers-color-scheme: dark) {
+  .meta-btn.locked {
+    color: #fcd34d;
+    background: #451a03;
+  }
+}
+
+.meta-btn:disabled,
+.pin-toggle:disabled,
+.scope-toggle:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.lock-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-soft);
+  background: var(--bg-soft);
+  border: 1px dashed var(--border);
+  border-radius: 9px;
+  padding: 7px 12px;
+  margin-bottom: 10px;
+}
+
+.lock-banner button {
+  color: var(--accent);
+  font-size: 12px;
+}
+
+.lock-banner .link {
+  color: var(--text-faint);
 }
 
 .pin-toggle {

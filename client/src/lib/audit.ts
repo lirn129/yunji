@@ -39,6 +39,10 @@ function diffNote(before: NotePayload, after: NotePayload): AuditChange[] {
     changes.push({ field: '置顶', before: before.pinned ? '是' : '否', after: after.pinned ? '是' : '否' })
   }
 
+  if (Boolean(before.editingLocked) !== Boolean(after.editingLocked)) {
+    changes.push({ field: '编辑锁', before: before.editingLocked ? '已锁定' : '未锁定', after: after.editingLocked ? '已锁定' : '未锁定' })
+  }
+
   return changes
 }
 
@@ -85,6 +89,10 @@ function diffTodo(before: TodoPayload, after: TodoPayload): AuditChange[] {
 
   if (Boolean(before.pinned) !== Boolean(after.pinned)) {
     changes.push({ field: '置顶', before: before.pinned ? '是' : '否', after: after.pinned ? '是' : '否' })
+  }
+
+  if (Boolean(before.editingLocked) !== Boolean(after.editingLocked)) {
+    changes.push({ field: '编辑锁', before: before.editingLocked ? '已锁定' : '未锁定', after: after.editingLocked ? '已锁定' : '未锁定' })
   }
 
   return changes

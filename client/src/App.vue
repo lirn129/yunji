@@ -98,6 +98,10 @@ function isPinned(item: ItemRow): boolean {
   return parsePayload(item).pinned === true
 }
 
+function isEditLocked(item: ItemRow): boolean {
+  return parsePayload(item).editingLocked === true
+}
+
 function searchable(item: ItemRow): string {
   const parsed = parsePayload(item) as {
     title?: string
@@ -621,8 +625,9 @@ async function logout() {
             <span class="item-main">
               <span class="item-title">
                 <span v-if="isPinned(item)" class="pin">📌</span>
-                <span v-if="item.scope === 'private'" class="pin" title="仅自己可见">🔒</span>
-                <span v-if="item.locked" class="pin" title="密码保护">🔑</span>{{
+                <span v-if="item.scope === 'private'" class="pin" title="仅自己可见">🙈</span>
+                <span v-if="item.locked" class="pin" title="密码保护">🔑</span>
+                <span v-if="isEditLocked(item)" class="pin" title="已锁定编辑">🔒</span>{{
                   item.locked && !item.payload ? '已锁定条目' : titleOf(item)
                 }}
               </span>
