@@ -77,6 +77,9 @@ export interface RemoteItem {
   ciphertext: string
   size: number
   deviceId: string
+  createdBy?: string
+  updatedBy?: string
+  createdAt?: string
   updatedAt: string
 }
 

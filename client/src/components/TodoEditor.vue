@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import type { ItemRow, ItemScope, TodoEntry, TodoPayload } from '../lib/types'
 import { REPEAT_OPTIONS, nextOccurrence, normalizeRepeat } from '../lib/repeat'
 import { useSession } from '../stores/session'
+import { formatMetaTime, loadItemMeta } from '../lib/meta'
 import { useEditLock } from '../lib/editLock'
 import ItemPermissions from './ItemPermissions.vue'
 import ItemHistory from './ItemHistory.vue'
@@ -46,6 +47,7 @@ let timer: number | undefined
 const remaining = computed(() => draft.items.filter((i) => !i.done).length)
 const hint = ref('')
 const showAcl = ref(false)
+const metaLine = ref('')
 const showHistory = ref(false)
 const showLock = ref(false)
 
@@ -153,6 +155,14 @@ async function remove() {
   window.clearTimeout(timer)
   await session.deleteItem(props.item.item_id)
 }
+
+onMounted(async () => {
+  const org = session.currentOrg
+  if (!org) return
+  const meta = await loadItemMeta(org.org_id, props.item.item_id, props.item.updated_at)
+  const who = meta.author ? `最后由 ${meta.author} 修改` : '最后修改'
+  metaLine.value = `${who} · ${formatMetaTime(meta.updatedAt)}`
+})
 
 onBeforeUnmount(() => {
   window.clearTimeout(timer)
@@ -392,6 +402,13 @@ onBeforeUnmount(() => {
 
 .danger:hover {
   background: var(--bg-hover);
+}
+
+.meta-line {
+  margin: -6px 0 8px;
+  font-size: 11.5px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
 }
 
 .title {

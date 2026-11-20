@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import { MonitorSmartphone, ShieldCheck, Users } from 'lucide-vue-next'
 import { useSession } from '../stores/session'
 import { errorMessage } from '../lib/api'
 
@@ -40,12 +41,48 @@ async function importIdentity() {
 
 <template>
   <div class="setup">
-    <div class="card">
-      <div class="logo">Knot</div>
-      <h1>结记</h1>
-      <p class="subtitle">
-        跨端加密记事与待办。没有邮箱、没有密码，<br />
-        只有一串只属于你的身份串。
+    <section class="hero">
+      <div class="brand-line">
+        <span class="logo">K</span>
+        <span class="wordmark">Knot 结记</span>
+      </div>
+
+      <h1>把想法记下来，<br />只属于你们。</h1>
+      <p class="lead">
+        跨端加密记事与待办。没有邮箱、没有密码，<br />只有一串只属于你的身份串。
+      </p>
+
+      <ul class="features">
+        <li>
+          <span class="feat-icon"><ShieldCheck :size="17" /></span>
+          <div>
+            <b>端到端加密</b>
+            <p>笔记与附件在本地加解密，服务端只见密文</p>
+          </div>
+        </li>
+        <li>
+          <span class="feat-icon"><Users :size="17" /></span>
+          <div>
+            <b>组织协作</b>
+            <p>一条邀请串即入组，可细到单条内容的读写权限</p>
+          </div>
+        </li>
+        <li>
+          <span class="feat-icon"><MonitorSmartphone :size="17" /></span>
+          <div>
+            <b>跨端同步</b>
+            <p>桌面与手机实时同步，离线也能继续记录</p>
+          </div>
+        </li>
+      </ul>
+
+      <p class="footnote">身份串一旦丢失，数据将无法恢复，请务必离线备份。</p>
+    </section>
+
+    <section class="card">
+      <h2>{{ mode === 'create' ? '创建身份' : '恢复身份' }}</h2>
+      <p class="card-sub">
+        {{ mode === 'create' ? '在本机生成一串身份串，作为账号与恢复码。' : '粘贴已有的身份串，恢复账号与全部组织。' }}
       </p>
 
       <div class="tabs">
@@ -80,67 +117,144 @@ async function importIdentity() {
       </div>
 
       <p v-if="error" class="error">{{ error }}</p>
-    </div>
-    <p class="footer-note">身份串一旦丢失，数据将无法恢复，请务必备份。</p>
+    </section>
   </div>
 </template>
 
 <style scoped>
 .setup {
   min-height: 100%;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 420px;
   align-items: center;
-  justify-content: center;
-  gap: 18px;
-  padding: 32px;
+  gap: 64px;
+  max-width: 1060px;
+  margin: 0 auto;
+  padding: 48px 40px;
   background:
-    radial-gradient(900px 520px at 50% -8%, #ffe7d5 0%, transparent 62%),
-    radial-gradient(700px 420px at 100% 100%, #fdf3e8 0%, transparent 55%),
+    radial-gradient(900px 520px at 18% -10%, #ffe7d5 0%, transparent 60%),
+    radial-gradient(760px 460px at 100% 110%, #fdf3e8 0%, transparent 55%),
     var(--bg);
 }
 
-.card {
-  width: 100%;
-  max-width: 440px;
-  background: var(--bg-panel);
-  border: 1px solid var(--border);
-  border-radius: 20px;
-  padding: 34px;
-  box-shadow: var(--shadow-lg);
+.hero {
+  min-width: 0;
+}
+
+.brand-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 28px;
 }
 
 .logo {
-  width: 44px;
-  height: 44px;
+  width: 42px;
+  height: 42px;
   border-radius: 13px;
-  background: linear-gradient(145deg, #f08344, #d94f0c);
-  box-shadow: 0 8px 20px rgba(217, 79, 12, 0.28);
+  background: linear-gradient(145deg, var(--accent), var(--accent-strong));
+  box-shadow: 0 10px 24px var(--accent-ring);
   color: #fff;
   display: grid;
   place-items: center;
   font-weight: 700;
-  letter-spacing: 0.5px;
-  margin-bottom: 18px;
+  font-size: 17px;
+}
+
+.wordmark {
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: 0.3px;
 }
 
 h1 {
-  margin: 0;
-  font-size: 26px;
-  letter-spacing: 2px;
+  margin: 0 0 14px;
+  font-size: 38px;
+  line-height: 1.22;
+  letter-spacing: -1px;
 }
 
-.subtitle {
+.lead {
+  margin: 0 0 30px;
   color: var(--text-soft);
+  line-height: 1.85;
+  font-size: 14px;
+}
+
+.features {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.features li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.feat-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.features b {
+  display: block;
+  font-size: 13.5px;
+  margin-bottom: 2px;
+}
+
+.features p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-faint);
   line-height: 1.7;
-  margin: 10px 0 22px;
+}
+
+.footnote {
+  margin-top: 30px;
+  font-size: 11.5px;
+  color: var(--text-faint);
+}
+
+.card {
+  width: 100%;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  padding: 30px;
+  box-shadow: var(--shadow-lg);
+}
+
+.card h2 {
+  margin: 0;
+  font-size: 20px;
+  letter-spacing: -0.3px;
+}
+
+.card-sub {
+  margin: 6px 0 18px;
+  font-size: 12.5px;
+  color: var(--text-faint);
+  line-height: 1.7;
 }
 
 .tabs {
   display: flex;
   gap: 4px;
   background: var(--bg-soft);
-  border-radius: 10px;
+  border-radius: 11px;
   padding: 4px;
   margin-bottom: 18px;
 }
@@ -150,12 +264,13 @@ h1 {
   padding: 8px;
   border-radius: 8px;
   color: var(--text-soft);
+  font-size: 12.5px;
 }
 
 .tabs button.active {
   background: var(--bg-panel);
   color: var(--text);
-  box-shadow: var(--shadow);
+  box-shadow: var(--shadow-sm);
 }
 
 .points {
@@ -163,6 +278,7 @@ h1 {
   padding-left: 18px;
   color: var(--text-soft);
   line-height: 2;
+  font-size: 12.5px;
 }
 
 .label {
@@ -175,7 +291,7 @@ h1 {
 .input {
   width: 100%;
   border: 1px solid var(--border);
-  background: var(--bg);
+  background: var(--bg-inset);
   border-radius: 10px;
   padding: 10px 12px;
   outline: none;
@@ -184,6 +300,8 @@ h1 {
 
 .input:focus {
   border-color: var(--accent);
+  background: var(--bg-panel);
+  box-shadow: 0 0 0 3px var(--accent-ring);
 }
 
 .textarea {
@@ -192,7 +310,7 @@ h1 {
 
 .hint {
   color: var(--text-faint);
-  font-size: 12px;
+  font-size: 11.5px;
   margin: 8px 0 18px;
 }
 
@@ -203,6 +321,11 @@ h1 {
   background: var(--accent);
   color: #fff;
   font-weight: 600;
+  box-shadow: 0 8px 18px var(--accent-ring);
+}
+
+.primary:hover:not(:disabled) {
+  background: var(--accent-strong);
 }
 
 .primary:disabled {
@@ -213,11 +336,24 @@ h1 {
 .error {
   margin: 14px 0 0;
   color: var(--danger);
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
-.footer-note {
-  color: var(--text-faint);
-  font-size: 12px;
+@media (max-width: 900px) {
+  .setup {
+    grid-template-columns: 1fr;
+    gap: 28px;
+    padding: 28px 20px;
+    align-items: start;
+  }
+
+  .hero h1 {
+    font-size: 28px;
+  }
+
+  .features,
+  .footnote {
+    display: none;
+  }
 }
 </style>

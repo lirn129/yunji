@@ -39,6 +39,9 @@ public static class ItemEndpoints
         ciphertext = Convert.ToBase64String(i.Ciphertext),
         size = i.Size,
         deviceId = i.DeviceId,
+        createdBy = i.CreatedBy,
+        updatedBy = i.UpdatedBy,
+        createdAt = i.CreatedAt,
         updatedAt = i.UpdatedAt,
     };
 

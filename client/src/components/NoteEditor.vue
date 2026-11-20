@@ -6,6 +6,7 @@ import type { Attachment, ItemRow, ItemScope, NotePayload } from '../lib/types'
 import { api, downloadBlob, errorMessage, uploadBlob } from '../lib/api'
 import { b64ToBlobUrl, formatSize, isImageMime, mimeFromName } from '../lib/files'
 import { useSession } from '../stores/session'
+import { formatMetaTime, loadItemMeta } from '../lib/meta'
 import { useEditLock } from '../lib/editLock'
 import ItemPermissions from './ItemPermissions.vue'
 import ItemHistory from './ItemHistory.vue'
@@ -45,6 +46,7 @@ const tagInput = ref('')
 const thumbs = reactive<Record<string, string>>({})
 const zoom = ref<{ attachment: Attachment; url: string } | null>(null)
 const showAcl = ref(false)
+const metaLine = ref('')
 const showHistory = ref(false)
 const showLock = ref(false)
 let timer: number | undefined
@@ -232,7 +234,14 @@ async function remove() {
   await session.deleteItem(props.item.item_id)
 }
 
-onMounted(loadAllThumbs)
+onMounted(async () => {
+  loadAllThumbs()
+  const org = session.currentOrg
+  if (!org) return
+  const meta = await loadItemMeta(org.org_id, props.item.item_id, props.item.updated_at)
+  const who = meta.author ? `最后由 ${meta.author} 修改` : '最后修改'
+  metaLine.value = `${who} · ${formatMetaTime(meta.updatedAt)}`
+})
 watch(
   () => (draft.attachments ?? []).map((a) => a.id).join(','),
   () => loadAllThumbs(),
@@ -318,6 +327,7 @@ onBeforeUnmount(() => {
       @input="scheduleSave"
       @beforeinput="blockEdit"
     />
+    <p v-if="metaLine" class="meta-line">{{ metaLine }}</p>
 
     <div class="tags">
       <span v-for="tag in draft.tags" :key="tag" class="tag">
@@ -754,6 +764,13 @@ onBeforeUnmount(() => {
   font-weight: 700;
   letter-spacing: -0.4px;
   padding: 2px 0 8px;
+}
+
+.meta-line {
+  margin: -4px 0 8px;
+  font-size: 11.5px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
 }
 
 .tags {

@@ -24,6 +24,7 @@ import { useSession } from './stores/session'
 import { api, errorMessage, serverUrl, setServerUrl } from './lib/api'
 import { exportArchive, exportPlaintext } from './lib/export'
 import { sortMembers } from './lib/members'
+import { ACCENTS, prefs, setAccent, setDensity } from './lib/appearance'
 import type { InviteRow, ItemRow, OrgDetail, TodoView } from './lib/types'
 import SetupView from './components/SetupView.vue'
 import NoteEditor from './components/NoteEditor.vue'
@@ -963,45 +964,99 @@ async function logout() {
     <p v-if="modalError" class="error">{{ modalError }}</p>
   </Modal>
 
-  <Modal v-if="showSettings" title="设置" @close="showSettings = false">
-    <label class="field-label">我的昵称（组织成员可见）</label>
-    <div class="nickname-row">
-      <input v-model="nicknameInput" class="field" maxlength="32" placeholder="例如：狸猫" />
-      <button class="submit secondary nickname-save" :disabled="busy" @click="saveNickname">保存</button>
+  <Modal v-if="showSettings" title="设置" size="lg" @close="showSettings = false">
+    <div class="settings-section">
+      <div class="section-head">
+        <span class="section-title">个人资料</span>
+        <span class="section-note">组织成员可见</span>
+      </div>
+      <div class="nickname-row">
+        <input v-model="nicknameInput" class="field" maxlength="32" placeholder="例如：狸猫" />
+        <button class="submit secondary nickname-save" :disabled="busy" @click="saveNickname">保存</button>
+      </div>
     </div>
 
-    <div class="divider" />
-
-    <label class="field-label">服务端地址</label>
-    <input v-model="serverInput" class="field mono" />
-    <button class="submit secondary" :disabled="busy" @click="applyServer">保存并重连</button>
-
-    <div class="divider" />
-
-    <label class="field-label">我的身份串（唯一凭据，请离线备份）</label>
-    <textarea class="field textarea mono" rows="3" readonly :value="session.identity?.identity ?? ''" />
-    <div class="row-2">
-      <button class="submit secondary" @click="copy(session.identity?.identity ?? '', '身份串已复制')">复制身份串</button>
-      <button class="submit secondary" @click="copy(session.identity?.account_id ?? '', '账号 ID 已复制')">复制账号 ID</button>
+    <div class="settings-section">
+      <div class="section-head">
+        <span class="section-title">外观</span>
+        <span class="section-note">立即生效</span>
+      </div>
+      <div class="appearance-row">
+        <span class="appearance-label">强调色</span>
+        <div class="swatches">
+          <button
+            v-for="item in ACCENTS"
+            :key="item.value"
+            class="swatch"
+            :class="{ active: prefs.accent === item.value }"
+            :style="{ background: item.color }"
+            :title="item.label"
+            @click="setAccent(item.value)"
+          />
+        </div>
+      </div>
+      <div class="appearance-row">
+        <span class="appearance-label">信息密度</span>
+        <div class="seg">
+          <button :class="{ active: prefs.density === 'comfortable' }" @click="setDensity('comfortable')">
+            舒适
+          </button>
+          <button :class="{ active: prefs.density === 'compact' }" @click="setDensity('compact')">
+            紧凑
+          </button>
+        </div>
+      </div>
     </div>
 
-    <div class="divider" />
+    <div class="settings-section">
+      <div class="section-head">
+        <span class="section-title">连接</span>
+      </div>
+      <label class="field-label">服务端地址</label>
+      <input v-model="serverInput" class="field mono" />
+      <button class="submit secondary" :disabled="busy" @click="applyServer">保存并重连</button>
+    </div>
 
-    <label class="field-label">已登录设备</label>
-    <ul class="members">
-      <li v-for="device in devices" :key="device.id">
-        <span class="member-main">
-          <span>{{ device.name }}</span>
-          <span class="mono">{{ device.platform }} · {{ new Date(device.lastSeenAt).toLocaleString() }}</span>
-        </span>
-        <button v-if="!device.revoked" class="mini danger" @click="revokeDevice(device.id)">撤销</button>
-        <span v-else class="role-pill">已撤销</span>
-      </li>
-    </ul>
+    <div class="settings-section">
+      <div class="section-head">
+        <span class="section-title">身份与备份</span>
+        <span class="section-note">唯一凭据，请离线保存</span>
+      </div>
+      <textarea class="field textarea mono" rows="3" readonly :value="session.identity?.identity ?? ''" />
+      <div class="row-2">
+        <button class="submit secondary" @click="copy(session.identity?.identity ?? '', '身份串已复制')">
+          复制身份串
+        </button>
+        <button class="submit secondary" @click="copy(session.identity?.account_id ?? '', '账号 ID 已复制')">
+          复制账号 ID
+        </button>
+      </div>
+    </div>
 
-    <div class="divider" />
-    <button class="submit danger-ghost" @click="logout">退出并清除本机身份</button>
-    <p class="tip">退出只删除本机身份文件，笔记仍加密保存在本地数据库。</p>
+    <div class="settings-section">
+      <div class="section-head">
+        <span class="section-title">已登录设备</span>
+      </div>
+      <ul class="members">
+        <li v-for="device in devices" :key="device.id">
+          <span class="member-main">
+            <span>{{ device.name }}</span>
+            <span class="mono">{{ device.platform }} · {{ new Date(device.lastSeenAt).toLocaleString() }}</span>
+          </span>
+          <button v-if="!device.revoked" class="mini danger" @click="revokeDevice(device.id)">撤销</button>
+          <span v-else class="role-pill">已撤销</span>
+        </li>
+      </ul>
+    </div>
+
+    <div class="settings-section danger-zone">
+      <div class="section-head">
+        <span class="section-title">危险操作</span>
+      </div>
+      <p class="tip">退出只删除本机身份文件，笔记仍加密保存在本地数据库。</p>
+      <button class="submit danger-ghost" @click="logout">退出并清除本机身份</button>
+    </div>
+
     <p v-if="modalError" class="error">{{ modalError }}</p>
   </Modal>
 
@@ -2418,6 +2473,103 @@ h2 {
   .item:hover {
     transform: none;
   }
+}
+
+/* ---------- 设置弹窗 ---------- */
+.settings-section {
+  padding: 14px 0;
+  border-top: 1px solid var(--border);
+}
+
+.settings-section:first-child {
+  padding-top: 2px;
+  border-top: none;
+}
+
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.section-title {
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.section-note {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.appearance-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+}
+
+.appearance-label {
+  font-size: 12.5px;
+  color: var(--text-soft);
+}
+
+.swatches {
+  display: flex;
+  gap: 8px;
+}
+
+.swatch {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.35);
+}
+
+.swatch.active {
+  border-color: var(--text);
+  transform: scale(1.08);
+}
+
+.seg {
+  display: flex;
+  gap: 2px;
+  background: var(--bg-soft);
+  border-radius: 9px;
+  padding: 3px;
+}
+
+.seg button {
+  padding: 5px 12px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--text-soft);
+}
+
+.seg button.active {
+  background: var(--bg-panel);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+}
+
+.danger-zone {
+  margin-top: 6px;
+  padding: 14px;
+  border: 1px solid #f1d6d2;
+  border-radius: 12px;
+  background: #fffafa;
+}
+
+.danger-zone .tip {
+  margin-top: 0;
+}
+
+.nickname-save {
+  min-width: 72px;
 }
 @media (max-width: 900px) {
   .shell {
