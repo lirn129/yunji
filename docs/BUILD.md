@@ -54,6 +54,11 @@ docker run --rm -v "$PWD":/w -w /w rust:1.83-bookworm bash -c "
 
 ## Android
 
+> 本机已验证：JDK 21（Temurin）、SDK 平台 36/37、Build-Tools 36、NDK 27.2.12479018、
+> Rust 四个 android target 均已就绪。若 `gradle` 下载超时，可把已有的
+> `~/.gradle/wrapper/dists/gradle-9.6.1-bin/*/gradle-9.6.1` 复制到 wrapper 计算出的新目录并补 `.ok` 文件。
+
+
 ```bash
 # 1) JDK 17
 #    macOS: brew install openjdk@17（或下载 tar 解压到 ~/.local）
