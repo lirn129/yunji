@@ -94,6 +94,7 @@ fn aes_decrypt(key: &[u8], data: &[u8], aad: &[u8]) -> Result<Vec<u8>, String> {
 // ---------------------------------------------------------------- identity
 
 pub struct Keys {
+    #[allow(dead_code)]
     pub seed: [u8; 32],
     pub sign_seed: [u8; 32],
     pub sign_public: [u8; 32],
@@ -178,11 +179,6 @@ pub fn sign_auth(keys: &Keys, challenge_id: &str, nonce_b64: &str) -> String {
     let message = format!("knot-auth-v1\n{challenge_id}\n{nonce_b64}");
     let signing = SigningKey::from_bytes(&keys.sign_seed);
     b64_encode(&signing.sign(message.as_bytes()).to_bytes())
-}
-
-pub fn account_id_of_identity(identity: &str) -> Result<String, String> {
-    let seed = decode_identity(identity)?;
-    Ok(derive(seed)?.account_id())
 }
 
 // ------------------------------------------------------------------ invite
