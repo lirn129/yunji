@@ -115,16 +115,16 @@ cd client && npm run build                         # 前端类型检查 + 构建
 | 本地库 | payload 落盘前 AES-256-GCM(vault_key)；后续升级 SQLCipher |
 | 网络 | 所有请求由 Rust(reqwest) 发起，令牌不暴露给页面脚本 |
 
-详见 [docs/CRYPTO.md](docs/CRYPTO.md)。
+详见 [docs/CRYPTO.md](docs/CRYPTO.md) 与 [docs/PACKAGING.md](docs/PACKAGING.md)。
 
 ## 平台状态
 
 | 平台 | 状态 |
 |---|---|
-| macOS | ✅ 已在本机跑通（截图验证） |
-| Linux (deb/AppImage) | 🟡 代码就绪，需在 80 服务器/CI 出包 |
-| Windows | 🟡 代码就绪，需在 Windows 实机 `npm run tauri build` |
-| Android | ✅ 已在 Android 36 arm64 模拟器实机运行：身份恢复、组织同步、Markdown 渲染、通知授权均正常 |
+| macOS | ✅ 已产出通用安装包（arm64 + x86_64，ad-hoc 签名） |
+| Linux (deb/AppImage) | 🟡 代码与 CI 就绪，需在 Linux/CI 出包 |
+| Windows | 🟡 代码与 CI 就绪，需在 Windows 实机 `npm run tauri build` |
+| Android | ✅ 已产出签名 release APK（19MB），模拟器验证通过 |
 | iOS | 🔴 需完整 Xcode + Apple 开发者账号 |
 
 ## 已知限制
