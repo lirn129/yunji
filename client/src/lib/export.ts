@@ -222,9 +222,10 @@ export async function restoreArchive(archive: KnotArchive): Promise<string> {
   }
 
   for (const item of archive.items) {
+    // 重新生成条目 ID：同一归档可以重复导入，不会覆盖已有数据
     await invoke('item_save', {
       item: {
-        item_id: item.item_id,
+        item_id: crypto.randomUUID(),
         org_id: org.org_id,
         item_type: item.item_type,
         payload: JSON.stringify(item.payload),
