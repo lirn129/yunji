@@ -676,6 +676,8 @@ pub fn run() {
             write_bundle,
             archive_seal,
             archive_open,
+            backup_seal,
+            backup_open,
             item_get,
             item_save,
             item_delete,
@@ -952,6 +954,19 @@ fn write_bundle(dir: String, files: Vec<BundleFile>) -> Result<usize, String> {
 
 /// 归档用「个人密钥」加密：只有持有同一身份串的设备能打开。
 #[tauri::command]
+fn backup_seal(password: String, data: String) -> Result<String, String> {
+    let plaintext = crypto::b64_decode(&data)?;
+    Ok(crypto::b64_encode(&crypto::seal_backup(&password, &plaintext)?))
+}
+
+#[tauri::command]
+fn backup_open(password: String, data: String) -> Result<String, String> {
+    let sealed = crypto::b64_decode(&data)?;
+    let plaintext = crypto::open_backup(&password, &sealed)?;
+    Ok(crypto::b64_encode(&plaintext))
+}
+
+#[tauri::command]
 fn archive_seal(org_id: String, data: String, state: State<'_, AppState>) -> Result<String, String> {
     let key = crypto::b64_encode(&state.keys()?.personal_key);
     let plaintext = crypto::b64_decode(&data)?;
@@ -964,3 +979,5 @@ fn archive_open(org_id: String, data: String, state: State<'_, AppState>) -> Res
     let sealed = crypto::b64_decode(&data)?;
     Ok(crypto::b64_encode(&crypto::archive_open(&key, &org_id, &sealed)?))
 }
+
+

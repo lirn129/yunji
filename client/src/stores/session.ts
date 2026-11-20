@@ -10,7 +10,12 @@ import {
   saveReminderLog,
   type ReminderLogEntry,
 } from '../lib/reminders'
-import { readArchiveFile, restoreArchive } from '../lib/export'
+import {
+  decryptPortableBackup,
+  exportPortableBackup,
+  readArchiveFile,
+  restoreArchive,
+} from '../lib/export'
 import { nextOccurrence, normalizeRepeat, toLocalInput } from '../lib/repeat'
 import { syncOrg } from '../lib/sync'
 import type { IdentityInfo, ItemRow, NotePayload, OrgRow, TodoPayload, TodoView } from '../lib/types'
@@ -313,6 +318,26 @@ export const useSession = defineStore('session', {
       const org = this.currentOrg
       if (!org) return
       await api.setMemberRole(org.org_id, accountId, role)
+    },
+
+    /** 可移植备份：密码加密，任何账号都能恢复。 */
+    async exportPortable(
+      password: string,
+    ): Promise<{ target: string; items: number; skipped: number; locked: number } | null> {
+      const org = this.currentOrg
+      if (!org) throw new Error('请先选择组织')
+      return exportPortableBackup(org, password)
+    },
+
+    async importPortable(encrypted: string, password: string): Promise<string | null> {
+      const archive = await decryptPortableBackup(encrypted, password)
+      const orgId = await restoreArchive(archive)
+      this.orgs = await invoke<OrgRow[]>('org_list')
+      const org = this.orgs.find((o) => o.org_id === orgId)
+      if (org) await this.backupOrgKey(org)
+      await this.selectOrg(orgId)
+      this.status = `已恢复 ${archive.items.length} 条记录`
+      return orgId
     },
 
     /** 从 .knotbak 导入为新组织（重新封装附件），返回新组织 ID。 */

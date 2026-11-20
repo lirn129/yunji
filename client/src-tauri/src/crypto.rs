@@ -613,6 +613,33 @@ pub fn open_audit(root_b64: &str, item_id: &str, data: &[u8]) -> Result<Vec<u8>,
     aes_decrypt(&key, data, item_id.as_bytes())
 }
 
+// ------------------------------------------------------- portable backup
+
+pub const BACKUP_VERSION: u8 = 0x01;
+
+/// 可移植备份：密码加密（与身份无关），任何人拿到文件+密码都能恢复。
+/// 格式：0x01 || salt(16) || AES-GCM(Argon2id(密码,salt), aad="knot-backup")
+pub fn seal_backup(password: &str, plaintext: &[u8]) -> Result<Vec<u8>, String> {
+    let salt = random_bytes::<16>();
+    let kek = derive_kek(password, &salt)?;
+    let sealed = aes_encrypt(&kek, plaintext, b"knot-backup")?;
+
+    let mut out = Vec::with_capacity(1 + 16 + sealed.len());
+    out.push(BACKUP_VERSION);
+    out.extend_from_slice(&salt);
+    out.extend_from_slice(&sealed);
+    Ok(out)
+}
+
+pub fn open_backup(password: &str, data: &[u8]) -> Result<Vec<u8>, String> {
+    if data.len() < 1 + 16 + 12 + 16 || data[0] != BACKUP_VERSION {
+        return Err("不是有效的组织备份文件".into());
+    }
+    let salt = &data[1..17];
+    let kek = derive_kek(password, salt)?;
+    aes_decrypt(&kek, &data[17..], b"knot-backup").map_err(|_| "备份密码错误".to_string())
+}
+
 // ----------------------------------------------------------------- archive
 
 /// 组织归档：AES-256-GCM(HKDF(OMK, "knot/archive/v1"), aad = org_id)。
@@ -719,5 +746,19 @@ mod lock_tests {
     fn serialized_key(root_b64: &str) -> [u8; 32] {
         let bytes = b64_decode(root_b64).unwrap();
         bytes.try_into().unwrap()
+    }
+}
+
+
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+
+    #[test]
+    fn portable_backup_roundtrip() {
+        let sealed = seal_backup("backup-pass-123", b"{\"items\":[]}").unwrap();
+        assert_eq!(open_backup("backup-pass-123", &sealed).unwrap(), b"{\"items\":[]}");
+        assert!(open_backup("wrong-pass", &sealed).is_err());
+        assert!(open_backup("backup-pass-123", b"garbage").is_err());
     }
 }

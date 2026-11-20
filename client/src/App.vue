@@ -10,6 +10,7 @@ import TodoEditor from './components/TodoEditor.vue'
 import Modal from './components/Modal.vue'
 import VirtualList from './components/VirtualList.vue'
 import UnlockPanel from './components/UnlockPanel.vue'
+import BackupDialog from './components/BackupDialog.vue'
 
 const session = useSession()
 
@@ -43,6 +44,7 @@ const devices = ref<Array<{ id: string; name: string; platform: string; lastSeen
 const confirmLeave = ref(false)
 const confirmDelete = ref(false)
 const confirmPlain = ref(false)
+const backupMode = ref<'export' | 'import' | ''>('')
 const exporting = ref(false)
 const toast = ref('')
 
@@ -836,6 +838,12 @@ async function logout() {
     <div class="divider" />
 
     <label class="field-label">导出与备份</label>
+    <button class="submit secondary" :disabled="exporting" @click="backupMode = 'export'">
+      备份整个组织（可跨账号恢复）…
+    </button>
+    <button class="submit secondary" :disabled="exporting" @click="backupMode = 'import'">
+      从组织备份恢复…
+    </button>
     <button class="submit secondary" :disabled="exporting" @click="exportPlain">
       {{ confirmPlain ? '再次点击：导出明文（有泄露风险）' : '导出明文 Markdown…' }}
     </button>
@@ -902,6 +910,13 @@ async function logout() {
     <span>已移入回收站</span>
     <button @click="session.undoDelete()">撤销</button>
   </div>
+
+  <BackupDialog
+    v-if="backupMode"
+    :mode="backupMode"
+    @close="backupMode = ''"
+    @done="(message) => flash(message)"
+  />
 
   <div v-if="toast" class="toast">{{ toast }}</div>
 </template>

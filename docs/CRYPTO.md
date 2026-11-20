@@ -127,7 +127,21 @@ root = OMK（组织条目）| personal（私有条目）
 - 字段级 diff 由客户端在推送前计算（对比 `base_payload`）
 - 私有条目的审计同样用 personal 加密，其他成员不可读
 
-## 7. 归档格式（.knotbak）
+## 7. 可移植组织备份（.knotorg）
+
+```
+文件 = "KNOTORG1\n" + base64(blob)
+blob = 0x01 || salt(16) || AES-256-GCM(Argon2id(备份密码, salt), aad="knot-backup")
+pt   = JSON{ org, items[], attachments[] }
+```
+
+- 与身份无关：任何人拿到文件 + 密码即可恢复成一个新组织（当前账号成为创建者）
+- 恢复时生成全新的 OMK，并重新封装普通条目与附件
+- 密码锁定条目：原样搬运 `wrapped_key/nonce/ciphertext`（item_id 不变，AAD 仍匹配），
+  恢复后仍需**原来的条目密码**；其附件因无法读取清单而不纳入备份
+- 备份密码忘记 = 文件作废；条目密码忘记 = 该条目作废
+
+## 8. 归档格式（.knotbak）
 
 ```
 文件内容 = "KNOTBAK1\n" + JSON{ orgId, sealed } + "\n"
@@ -139,7 +153,7 @@ sealed   = AES-256-GCM(HKDF(personal, "knot/archive/v1"), aad = orgId,
 - 导入时创建新组织、用新 OMK 重新封装附件，避免与现有条目冲突
 - 明文导出（Markdown）不经过此格式，直接写入用户选择的目录
 
-## 8. 组织密钥的自托管（账号密钥环）
+## 9. 组织密钥的自托管（账号密钥环）
 
 ```
 selfbox = eph_pk(32) || nonce(12) || AES-256-GCM(
@@ -151,7 +165,7 @@ selfbox = eph_pk(32) || nonce(12) || AES-256-GCM(
 - 新设备用同一身份串登录 → 拉取 → 用 `enc_secret` 解开 → 恢复全部组织
 - 服务端始终无法解开（DH 的私钥部分永远在客户端）
 
-## 9. 令牌
+## 10. 令牌
 
 ```
 JWT HS256(server_secret)  claims: { sub: <account_id>, dev: <device_id>, org: null, iat, exp, iss:"knot" }
@@ -159,7 +173,7 @@ access  24h
 refresh 30d（绑定 device_id，可撤销）
 ```
 
-## 10. 测试向量
+## 11. 测试向量
 
 已落盘为 `docs/test-vectors.json`（由 `server/tools/Knot.Vectors` 生成），Rust 侧 `crypto::tests::parity_with_server_vectors` 断言逐字节一致。覆盖：
 
@@ -170,7 +184,7 @@ refresh 30d（绑定 device_id，可撤销）
 5. Base58 编解码边界（前导零、空、非法字符）
 6. CRC32 校验位错误必须拒绝
 
-## 11. 已知限制（须在 UI 与文档中明示）
+## 12. 已知限制（须在 UI 与文档中明示）
 
 - 身份串泄露 = 账号完全失守，且无法通过服务端找回
 - 组织成员被移除后，若不轮换 OMK，其历史数据仍可解密

@@ -14,8 +14,16 @@ export interface ExportResult {
   target: string
 }
 
+interface ArchiveSealed {
+  wrappedKey: string
+  nonce: string
+  ciphertext: string
+}
+
 interface ArchiveItem extends Omit<ItemRow, 'payload'> {
-  payload: NotePayload | TodoPayload
+  payload?: NotePayload | TodoPayload
+  /** 密码锁定条目：直接搬运密文，恢复后仍需原条目密码 */
+  sealed?: ArchiveSealed
 }
 
 interface ArchiveAttachment extends Attachment {
@@ -124,13 +132,63 @@ export async function exportPlaintext(org: OrgRow): Promise<ExportResult | null>
   return { files: count, target: String(dir) }
 }
 
-async function collectArchive(org: OrgRow): Promise<KnotArchive> {
+interface CollectedArchive {
+  archive: KnotArchive
+  skipped: number
+  locked: number
+}
+
+async function collectArchive(org: OrgRow): Promise<CollectedArchive> {
   const items = await invoke<ItemRow[]>('item_list', { orgId: org.org_id })
   const attachments: ArchiveAttachment[] = []
   const seen = new Set<string>()
+  const collected: ArchiveItem[] = []
+  let skipped = 0
+  let locked = 0
 
   for (const item of items) {
-    const payload = JSON.parse(item.payload) as NotePayload
+    if (item.locked) {
+      // 密码锁定：从服务端取密文原样搬运，无需解锁
+      try {
+        const record = await api.getItem(org.org_id, item.item_id)
+        collected.push({
+          item_id: item.item_id,
+          org_id: item.org_id,
+          item_type: item.item_type,
+          scope: item.scope,
+          base_payload: '',
+          locked: true,
+          rev: item.rev,
+          dirty: item.dirty,
+          deleted: item.deleted,
+          updated_at: item.updated_at,
+          sealed: {
+            wrappedKey: record.data.wrappedKey,
+            nonce: record.data.nonce,
+            ciphertext: record.data.ciphertext,
+          },
+        })
+        locked += 1
+      } catch {
+        skipped += 1
+      }
+      continue
+    }
+
+    if (!item.payload) {
+      skipped += 1
+      continue
+    }
+
+    let payload: NotePayload
+    try {
+      payload = JSON.parse(item.payload) as NotePayload
+    } catch {
+      skipped += 1
+      continue
+    }
+    collected.push({ ...item, payload })
+
     for (const attachment of payload.attachments ?? []) {
       if (seen.has(attachment.id)) continue
       seen.add(attachment.id)
@@ -145,17 +203,21 @@ async function collectArchive(org: OrgRow): Promise<KnotArchive> {
   }
 
   return {
-    format: 'knot-archive-v1',
-    org: { name: org.name, keyVersion: org.key_version },
-    exportedAt: new Date().toISOString(),
-    items: items.map((item) => ({ ...item, payload: JSON.parse(item.payload) as NotePayload })),
-    attachments,
+    archive: {
+      format: 'knot-archive-v1',
+      org: { name: org.name, keyVersion: org.key_version },
+      exportedAt: new Date().toISOString(),
+      items: collected,
+      attachments,
+    },
+    skipped,
+    locked,
   }
 }
 
 /** 加密归档：只有同一身份串能打开。 */
 export async function exportArchive(org: OrgRow): Promise<ExportResult | null> {
-  const archive = await collectArchive(org)
+  const { archive } = await collectArchive(org)
   const sealed = await invoke<string>('archive_seal', {
     orgId: org.org_id,
     data: utf8ToB64(JSON.stringify(archive)),
@@ -222,13 +284,44 @@ export async function restoreArchive(archive: KnotArchive): Promise<string> {
   }
 
   for (const item of archive.items) {
+    if (item.sealed) {
+      // 密码锁定条目：原样写入密文，保留原条目密码
+      const res = await api.putItem(
+        org.org_id,
+        item.item_id,
+        0,
+        {
+          type: item.item_type,
+          deleted: false,
+          keyVersion: 1,
+          scope: item.scope,
+          wrappedKey: item.sealed.wrappedKey,
+          nonce: item.sealed.nonce,
+          ciphertext: item.sealed.ciphertext,
+        },
+        crypto.randomUUID(),
+      )
+      await invoke('item_adopt_locked', {
+        itemId: item.item_id,
+        orgId: org.org_id,
+        itemType: item.item_type,
+        scope: item.scope,
+        wrappedKey: item.sealed.wrappedKey,
+        nonce: item.sealed.nonce,
+        ciphertext: item.sealed.ciphertext,
+        rev: res.data.rev,
+        updatedAt: res.data.updatedAt,
+      })
+      continue
+    }
+
     // 重新生成条目 ID：同一归档可以重复导入，不会覆盖已有数据
     await invoke('item_save', {
       item: {
         item_id: crypto.randomUUID(),
         org_id: org.org_id,
         item_type: item.item_type,
-        payload: JSON.stringify(item.payload),
+        payload: JSON.stringify(item.payload ?? {}),
         scope: item.scope === 'private' ? 'private' : 'org',
         rev: 0,
         dirty: true,
@@ -239,4 +332,65 @@ export async function restoreArchive(archive: KnotArchive): Promise<string> {
   }
 
   return org.org_id
+}
+
+
+/**
+ * 可移植备份：用独立密码加密，任何账号拿到文件+密码都能恢复。
+ * 文件格式：KNOTORG1\n + base64(密码加密的 JSON)
+ */
+export async function exportPortableBackup(
+  org: OrgRow,
+  password: string,
+): Promise<{ target: string; items: number; skipped: number; locked: number } | null> {
+  const { archive, skipped, locked } = await collectArchive(org)
+  const sealed = await invoke<string>('backup_seal', {
+    password,
+    data: utf8ToB64(JSON.stringify(archive)),
+  })
+
+  const target = await save({
+    title: '保存组织备份',
+    defaultPath: `${safeFileName(org.name)}-${dateStamp()}.knotorg`,
+    filters: [{ name: 'Knot Org Backup', extensions: ['knotorg'] }],
+  })
+  if (!target) return null
+
+  await invoke('save_file', {
+    path: target,
+    data: utf8ToB64(`KNOTORG1\n${sealed}\n`),
+  })
+
+  return { target: String(target), items: archive.items.length, skipped, locked }
+}
+
+/** 读取可移植备份并用密码解开（不落盘）。 */
+export async function readPortableBackup(): Promise<{
+  archive: KnotArchive
+  encrypted: string
+} | null> {
+  const picked = await open({
+    multiple: false,
+    title: '选择 .knotorg 组织备份',
+    filters: [{ name: 'Knot Org Backup', extensions: ['knotorg'] }],
+  })
+  const path = Array.isArray(picked) ? picked[0] : picked
+  if (!path) return null
+
+  const file = await invoke<{ name: string; size: number; data: string }>('read_file', { path })
+  const text = b64ToText(file.data)
+  const newline = text.indexOf('\n')
+  if (newline < 0 || text.slice(0, newline).trim() !== 'KNOTORG1') {
+    throw new Error('不是有效的组织备份文件')
+  }
+  const encrypted = text.slice(newline + 1).trim()
+  return { archive: {} as KnotArchive, encrypted }
+}
+
+/** 用密码解开备份文件内容。 */
+export async function decryptPortableBackup(encrypted: string, password: string): Promise<KnotArchive> {
+  const json = await invoke<string>('backup_open', { password, data: encrypted })
+  const archive = JSON.parse(b64ToText(json)) as KnotArchive
+  if (archive.format !== 'knot-archive-v1') throw new Error('备份格式版本不支持')
+  return archive
 }
