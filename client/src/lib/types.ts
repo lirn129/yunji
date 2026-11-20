@@ -22,6 +22,7 @@ export interface ItemRow {
   payload: string
   scope: ItemScope
   base_payload: string
+  locked: boolean
   rev: number
   dirty: boolean
   deleted: boolean

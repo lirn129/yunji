@@ -11,6 +11,8 @@ pub struct AppState {
     db: Mutex<rusqlite::Connection>,
     identity: Mutex<Option<String>>,
     events: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    /// 本次会话已解锁的条目密钥（进程退出即消失）
+    item_keys: Mutex<std::collections::HashMap<String, [u8; 32]>>,
 }
 
 impl AppState {
@@ -76,6 +78,9 @@ fn identity_current(state: State<'_, AppState>) -> Result<Option<crypto::Identit
 
 #[tauri::command]
 fn identity_logout(state: State<'_, AppState>) -> Result<(), String> {
+    if let Ok(mut keys) = state.item_keys.lock() {
+        keys.clear();
+    }
     let _ = fs::remove_file(state.identity_path());
     *state.identity.lock().map_err(|_| "身份状态锁损坏".to_string())? = None;
     Ok(())
@@ -109,11 +114,41 @@ fn open_payload(state: &AppState, payload: &str) -> String {
     }
 }
 
-fn decrypt_rows(state: &AppState, mut rows: Vec<store::ItemRow>) -> Vec<store::ItemRow> {
-    for row in &mut rows {
-        row.payload = open_payload(state, &row.payload);
+fn decrypt_row(state: &AppState, mut row: store::ItemRow) -> store::ItemRow {
+    if row.locked {
+        let key = state
+            .item_keys
+            .lock()
+            .ok()
+            .and_then(|keys| keys.get(&row.item_id).copied());
+        match key {
+            Some(key) => {
+                row.payload = crypto::open_locked(&key, &row.item_id, &row.item_type, &row.payload)
+                    .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
+                    .unwrap_or_default();
+                row.base_payload = if row.base_payload.is_empty() {
+                    String::new()
+                } else {
+                    crypto::open_locked(&key, &row.item_id, &row.item_type, &row.base_payload)
+                        .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
+                        .unwrap_or_default()
+                };
+            }
+            None => {
+                // 未解锁：不向界面暴露任何内容
+                row.payload = String::new();
+                row.base_payload = String::new();
+            }
+        }
+        return row;
     }
-    rows
+
+    row.payload = open_payload(state, &row.payload);
+    row
+}
+
+fn decrypt_rows(state: &AppState, rows: Vec<store::ItemRow>) -> Vec<store::ItemRow> {
+    rows.into_iter().map(|row| decrypt_row(state, row)).collect()
 }
 
 #[tauri::command]
@@ -179,18 +214,308 @@ fn item_get(item_id: String, state: State<'_, AppState>) -> Result<Option<store:
         let conn = state.db.lock().map_err(|_| "数据库锁损坏".to_string())?;
         store::get_item(&conn, &item_id).map_err(|e| e.to_string())?
     };
-    Ok(row.map(|mut r| {
-        r.payload = open_payload(&state, &r.payload);
-        r
-    }))
+    Ok(row.map(|r| decrypt_row(&state, r)))
 }
 
 #[tauri::command]
-fn item_save(item: store::ItemRow, state: State<'_, AppState>) -> Result<(), String> {
-    let mut sealed = item;
-    sealed.payload = seal_payload(&state, &sealed.payload)?;
+fn item_save(mut item: store::ItemRow, state: State<'_, AppState>) -> Result<(), String> {
+    let existing = {
+        let conn = state.db.lock().map_err(|_| "数据库锁损坏".to_string())?;
+        store::get_item(&conn, &item.item_id).map_err(|e| e.to_string())?
+    };
+
+    if let Some(old) = existing {
+        if old.locked {
+            let key = state
+                .item_keys
+                .lock()
+                .map_err(|_| "锁定缓存损坏".to_string())?
+                .get(&item.item_id)
+                .copied()
+                .ok_or_else(|| "条目已锁定，请先解锁".to_string())?;
+
+            item.locked = true;
+            item.lock_wrap = old.lock_wrap;
+            item.payload = crypto::seal_locked(&key, &item.item_id, item.payload.as_bytes())?;
+            item.base_payload = if item.base_payload.is_empty() {
+                String::new()
+            } else {
+                crypto::seal_locked(&key, &item.item_id, item.base_payload.as_bytes())?
+            };
+
+            let conn = state.db.lock().map_err(|_| "数据库锁损坏".to_string())?;
+            return store::save_item(&conn, &item).map_err(|e| e.to_string());
+        }
+    }
+
+    item.payload = seal_payload(&state, &item.payload)?;
     let conn = state.db.lock().map_err(|_| "数据库锁损坏".to_string())?;
-    store::save_item(&conn, &sealed).map_err(|e| e.to_string())
+    store::save_item(&conn, &item).map_err(|e| e.to_string())
+}
+
+// -------------------------------------------------------------- item lock
+
+#[derive(serde::Serialize)]
+pub struct UnlockedItem {
+    pub payload: String,
+    pub base_payload: String,
+}
+
+#[tauri::command]
+fn item_lock(item_id: String, password: String, state: State<'_, AppState>) -> Result<(), String> {
+    if password.trim().len() < 6 {
+        return Err("密码至少 6 位".into());
+    }
+
+    let (row, plaintext, base_plain) = {
+        let conn = state.db.lock().map_err(|_| "数据库锁损坏".to_string())?;
+        let row = store::get_item(&conn, &item_id).map_err(|e| e.to_string())?.ok_or("条目不存在")?;
+        if row.locked {
+            return Err("条目已经是锁定状态".into());
+        }
+        let plaintext = open_payload(&state, &row.payload);
+        let base_plain = if row.base_payload.is_empty() {
+            String::new()
+        } else {
+            open_payload(&state, &row.base_payload)
+        };
+        (row, plaintext, base_plain)
+    };
+    let _ = row;
+
+    let (wrap, key) = crypto::lock_wrap(&password, &item_id)?;
+    let sealed = crypto::seal_locked(&key, &item_id, plaintext.as_bytes())?;
+    let sealed_base = if base_plain.is_empty() {
+        String::new()
+    } else {
+        crypto::seal_locked(&key, &item_id, base_plain.as_bytes())?
+    };
+
+    {
+        let conn = state.db.lock().map_err(|_| "数据库锁损坏".to_string())?;
+        store::set_locked(
+            &conn,
+            &item_id,
+            true,
+            &crypto::b64_encode(&wrap),
+            &sealed,
+            &sealed_base,
+            Some(true),
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    state
+        .item_keys
+        .lock()
+        .map_err(|_| "锁定缓存损坏".to_string())?
+        .insert(item_id, key);
+    Ok(())
+}
+
+#[tauri::command]
+fn item_unlock(item_id: String, password: String, state: State<'_, AppState>) -> Result<UnlockedItem, String> {
+    let row = {
+        let conn = state.db.lock().map_err(|_| "数据库锁损坏".to_string())?;
+        store::get_item(&conn, &item_id).map_err(|e| e.to_string())?.ok_or("条目不存在")?
+    };
+
+    if !row.locked {
+        let payload = open_payload(&state, &row.payload);
+        let base_payload = if row.base_payload.is_empty() {
+            String::new()
+        } else {
+            open_payload(&state, &row.base_payload)
+        };
+        return Ok(UnlockedItem { payload, base_payload });
+    }
+
+    let wrap = crypto::b64_decode(&row.lock_wrap)?;
+    let key = crypto::unlock_wrap(&password, &item_id, &wrap)?;
+    let plain = crypto::open_locked(&key, &item_id, &row.item_type, &row.payload)?;
+    let base = if row.base_payload.is_empty() {
+        Vec::new()
+    } else {
+        crypto::open_locked(&key, &item_id, &row.item_type, &row.base_payload)?
+    };
+
+    // 把 r2（远端密文）转成本地 p2 格式
+    let sealed = crypto::seal_locked(&key, &item_id, &plain)?;
+    let sealed_base = if base.is_empty() {
+        String::new()
+    } else {
+        crypto::seal_locked(&key, &item_id, &base)?
+    };
+    {
+        let conn = state.db.lock().map_err(|_| "数据库锁损坏".to_string())?;
+        store::set_locked(&conn, &item_id, true, &row.lock_wrap, &sealed, &sealed_base, None)
+            .map_err(|e| e.to_string())?;
+    }
+    state
+        .item_keys
+        .lock()
+        .map_err(|_| "锁定缓存损坏".to_string())?
+        .insert(item_id, key);
+
+    Ok(UnlockedItem {
+        payload: String::from_utf8_lossy(&plain).to_string(),
+        base_payload: String::from_utf8_lossy(&base).to_string(),
+    })
+}
+
+#[tauri::command]
+fn item_change_password(
+    item_id: String,
+    old_password: String,
+    new_password: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    if new_password.trim().len() < 6 {
+        return Err("新密码至少 6 位".into());
+    }
+    let row = {
+        let conn = state.db.lock().map_err(|_| "数据库锁损坏".to_string())?;
+        store::get_item(&conn, &item_id).map_err(|e| e.to_string())?.ok_or("条目不存在")?
+    };
+    if !row.locked {
+        return Err("条目未锁定".into());
+    }
+
+    let wrap = crypto::b64_decode(&row.lock_wrap)?;
+    let key = crypto::unlock_wrap(&old_password, &item_id, &wrap)?;
+    let new_wrap = crypto::rewrap_item_key(&new_password, &item_id, &key)?;
+
+    {
+        let conn = state.db.lock().map_err(|_| "数据库锁损坏".to_string())?;
+        store::set_locked(
+            &conn,
+            &item_id,
+            true,
+            &crypto::b64_encode(&new_wrap),
+            &row.payload,
+            &row.base_payload,
+            Some(true),
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    state
+        .item_keys
+        .lock()
+        .map_err(|_| "锁定缓存损坏".to_string())?
+        .insert(item_id, key);
+    Ok(())
+}
+
+#[tauri::command]
+fn item_remove_password(item_id: String, password: String, state: State<'_, AppState>) -> Result<(), String> {
+    let row = {
+        let conn = state.db.lock().map_err(|_| "数据库锁损坏".to_string())?;
+        store::get_item(&conn, &item_id).map_err(|e| e.to_string())?.ok_or("条目不存在")?
+    };
+    if !row.locked {
+        return Err("条目未锁定".into());
+    }
+
+    let wrap = crypto::b64_decode(&row.lock_wrap)?;
+    let key = crypto::unlock_wrap(&password, &item_id, &wrap)?;
+    let plain = crypto::open_locked(&key, &item_id, &row.item_type, &row.payload)?;
+    let base = if row.base_payload.is_empty() {
+        Vec::new()
+    } else {
+        crypto::open_locked(&key, &item_id, &row.item_type, &row.base_payload)?
+    };
+
+    let payload_text = String::from_utf8_lossy(&plain).to_string();
+    let base_text = String::from_utf8_lossy(&base).to_string();
+    let sealed = seal_payload(&state, &payload_text)?;
+    let sealed_base = if base_text.is_empty() {
+        String::new()
+    } else {
+        seal_payload(&state, &base_text)?
+    };
+
+    {
+        let conn = state.db.lock().map_err(|_| "数据库锁损坏".to_string())?;
+        store::set_locked(&conn, &item_id, false, "", &sealed, &sealed_base, Some(true))
+            .map_err(|e| e.to_string())?;
+    }
+    state
+        .item_keys
+        .lock()
+        .map_err(|_| "锁定缓存损坏".to_string())?
+        .remove(&item_id);
+    Ok(())
+}
+
+#[tauri::command]
+fn item_adopt_locked(
+    item_id: String,
+    org_id: String,
+    item_type: String,
+    scope: String,
+    wrapped_key: String,
+    nonce: String,
+    ciphertext: String,
+    rev: i64,
+    updated_at: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let wrap = crypto::b64_decode(&wrapped_key)?;
+    if !crypto::is_locked_wrap(&wrap) {
+        return Err("不是密码锁定的条目".into());
+    }
+
+    let row = store::ItemRow {
+        item_id,
+        org_id,
+        item_type,
+        payload: String::new(),
+        scope,
+        base_payload: String::new(),
+        locked: true,
+        lock_wrap: crypto::b64_encode(&wrap),
+        rev,
+        dirty: false,
+        deleted: false,
+        updated_at,
+    };
+
+    let conn = state.db.lock().map_err(|_| "数据库锁损坏".to_string())?;
+    store::adopt_locked(&conn, &row, &row.lock_wrap, &nonce, &ciphertext).map_err(|e| e.to_string())
+}
+
+/// 推送时使用：锁定条目复用本地 item_key 与密码包裹，普通条目走 OMK。
+#[tauri::command]
+fn seal_item_for_sync(
+    item_id: String,
+    item_type: String,
+    scope: String,
+    omk: String,
+    payload: String,
+    state: State<'_, AppState>,
+) -> Result<crypto::SealedItem, String> {
+    let row = {
+        let conn = state.db.lock().map_err(|_| "数据库锁损坏".to_string())?;
+        store::get_item(&conn, &item_id).map_err(|e| e.to_string())?.ok_or("条目不存在")?
+    };
+
+    if row.locked {
+        let key = state
+            .item_keys
+            .lock()
+            .map_err(|_| "锁定缓存损坏".to_string())?
+            .get(&item_id)
+            .copied()
+            .ok_or_else(|| "条目已锁定，请先解锁再同步".to_string())?;
+        let (nonce, ciphertext) = crypto::seal_with_key(&key, &item_id, &item_type, payload.as_bytes())?;
+        return Ok(crypto::SealedItem {
+            wrapped_key: row.lock_wrap,
+            nonce,
+            ciphertext,
+        });
+    }
+
+    let root = item_root_key(&state, &scope, &omk)?;
+    crypto::seal_item(&root, &item_id, &item_type, payload.as_bytes())
 }
 
 #[tauri::command]
@@ -330,6 +655,7 @@ pub fn run() {
                 db: Mutex::new(conn),
                 identity: Mutex::new(identity),
                 events: Mutex::new(None),
+                item_keys: Mutex::new(std::collections::HashMap::new()),
             });
             Ok(())
         })
@@ -358,6 +684,12 @@ pub fn run() {
             new_omk,
             seal_audit,
             open_audit,
+            item_lock,
+            item_unlock,
+            item_change_password,
+            item_remove_password,
+            item_adopt_locked,
+            seal_item_for_sync,
             seal_to_self,
             open_from_self,
             seal_item,

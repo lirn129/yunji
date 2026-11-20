@@ -517,6 +517,87 @@ mod selfbox_tests {
 }
 
 
+// ------------------------------------------------------------------- lock
+
+pub const LOCK_VERSION: u8 = 0x02;
+
+pub fn derive_kek(password: &str, salt: &[u8]) -> Result<[u8; 32], String> {
+    let params = argon2::Params::new(64 * 1024, 3, 1, Some(32))
+        .map_err(|e| format!("Argon2 参数错误: {e}"))?;
+    let argon = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
+    let mut out = [0u8; 32];
+    argon
+        .hash_password_into(password.as_bytes(), salt, &mut out)
+        .map_err(|e| format!("派生密钥失败: {e}"))?;
+    Ok(out)
+}
+
+/// 生成密码锁：0x02 || salt(16) || AES-GCM(KEK, item_key, aad=item_id)
+pub fn lock_wrap(password: &str, item_id: &str) -> Result<(Vec<u8>, [u8; 32]), String> {
+    let item_key = random_bytes::<32>();
+    let wrap = rewrap_item_key(password, item_id, &item_key)?;
+    Ok((wrap, item_key))
+}
+
+/// 用新密码重新包裹已有 item_key（改密码时复用密钥，避免重加密内容）。
+pub fn rewrap_item_key(password: &str, item_id: &str, item_key: &[u8; 32]) -> Result<Vec<u8>, String> {
+    let salt = random_bytes::<16>();
+    let kek = derive_kek(password, &salt)?;
+    let sealed = aes_encrypt(&kek, item_key, item_id.as_bytes())?;
+
+    let mut out = Vec::with_capacity(1 + 16 + sealed.len());
+    out.push(LOCK_VERSION);
+    out.extend_from_slice(&salt);
+    out.extend_from_slice(&sealed);
+    Ok(out)
+}
+
+/// 用指定条目密钥加密载荷，返回 (nonce_b64, ciphertext_b64)。
+pub fn seal_with_key(
+    item_key: &[u8; 32],
+    item_id: &str,
+    item_type: &str,
+    plaintext: &[u8],
+) -> Result<(String, String), String> {
+    let sealed = aes_encrypt(item_key, plaintext, &item_aad(item_id, item_type))?;
+    Ok((b64_encode(&sealed[..12]), b64_encode(&sealed[12..])))
+}
+
+pub fn unlock_wrap(password: &str, item_id: &str, wrap: &[u8]) -> Result<[u8; 32], String> {
+    if wrap.len() < 1 + 16 + 12 + 32 + 16 || wrap[0] != LOCK_VERSION {
+        return Err("该条目不是密码锁定格式".into());
+    }
+    let salt = &wrap[1..17];
+    let kek = derive_kek(password, salt)?;
+    let plain = aes_decrypt(&kek, &wrap[17..], item_id.as_bytes()).map_err(|_| "密码错误".to_string())?;
+    plain.try_into().map_err(|_| "密钥长度不正确".to_string())
+}
+
+pub fn is_locked_wrap(wrap: &[u8]) -> bool {
+    wrap.first() == Some(&LOCK_VERSION)
+}
+
+/// 本地锁定载荷：p2 = 用条目密钥加密；r2 = 直接缓存的远端密文
+pub fn seal_locked(item_key: &[u8; 32], item_id: &str, plaintext: &[u8]) -> Result<String, String> {
+    let aad = format!("knot-locked:{item_id}");
+    let sealed = aes_encrypt(item_key, plaintext, aad.as_bytes())?;
+    Ok(format!("p2:{}", b64_encode(&sealed)))
+}
+
+pub fn open_locked(item_key: &[u8; 32], item_id: &str, item_type: &str, payload: &str) -> Result<Vec<u8>, String> {
+    if let Some(rest) = payload.strip_prefix("p2:") {
+        let aad = format!("knot-locked:{item_id}");
+        return aes_decrypt(item_key, &b64_decode(rest)?, aad.as_bytes());
+    }
+    if let Some(rest) = payload.strip_prefix("r2:") {
+        let (nonce_b64, ct_b64) = rest.split_once(':').ok_or_else(|| "锁定数据损坏".to_string())?;
+        let mut joined = b64_decode(nonce_b64)?;
+        joined.extend_from_slice(&b64_decode(ct_b64)?);
+        return aes_decrypt(item_key, &joined, &item_aad(item_id, item_type));
+    }
+    Err("不是锁定的载荷".to_string())
+}
+
 // ------------------------------------------------------------------- audit
 
 /// 审计记录：HKDF(root, "knot/audit/v1")，AAD = item_id。
@@ -588,5 +669,55 @@ mod private_and_archive_tests {
         // 换组织 ID 作为 AAD 必须失败
         let other_org = uuid::Uuid::new_v4().to_string();
         assert!(archive_open(&root, &other_org, &sealed).is_err());
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+
+    #[test]
+    fn password_lock_roundtrip_and_errors() {
+        let item_id = uuid::Uuid::new_v4().to_string();
+        let (wrap, key) = lock_wrap("correct horse", &item_id).unwrap();
+        assert!(is_locked_wrap(&wrap));
+
+        assert_eq!(unlock_wrap("correct horse", &item_id, &wrap).unwrap(), key);
+        assert!(unlock_wrap("wrong password", &item_id, &wrap).is_err());
+
+        // AAD 绑定 item_id：换条目解不开
+        let other_id = uuid::Uuid::new_v4().to_string();
+        assert!(unlock_wrap("correct horse", &other_id, &wrap).is_err());
+
+        let sealed = seal_locked(&key, &item_id, b"secret body").unwrap();
+        assert_eq!(open_locked(&key, &item_id, "note", &sealed).unwrap(), b"secret body");
+        assert!(open_locked(&key, &other_id, "note", &sealed).is_err());
+    }
+
+    #[test]
+    fn rewrap_changes_password_without_changing_key() {
+        let item_id = uuid::Uuid::new_v4().to_string();
+        let (wrap, key) = lock_wrap("old-password", &item_id).unwrap();
+        let new_wrap = rewrap_item_key("new-password", &item_id, &key).unwrap();
+
+        assert!(unlock_wrap("old-password", &item_id, &new_wrap).is_err());
+        assert_eq!(unlock_wrap("new-password", &item_id, &new_wrap).unwrap(), key);
+        assert_eq!(unlock_wrap("old-password", &item_id, &wrap).unwrap(), key);
+    }
+
+    #[test]
+    fn remote_locked_payload_decrypts_with_item_key() {
+        let root = random_key_b64();
+        let item_id = uuid::Uuid::new_v4().to_string();
+        // 模拟另一台设备用 item_key 加密的远端载荷（r2 缓存格式）
+        let key: [u8; 32] = serialized_key(&root);
+        let sealed = aes_encrypt(&key, b"remote body", &item_aad(&item_id, "note")).unwrap();
+        let payload = format!("r2:{}:{}", b64_encode(&sealed[..12]), b64_encode(&sealed[12..]));
+        assert_eq!(open_locked(&key, &item_id, "note", &payload).unwrap(), b"remote body");
+    }
+
+    fn serialized_key(root_b64: &str) -> [u8; 32] {
+        let bytes = b64_decode(root_b64).unwrap();
+        bytes.try_into().unwrap()
     }
 }

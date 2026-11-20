@@ -27,6 +27,10 @@ pub struct ItemRow {
     pub scope: String,
     #[serde(default)]
     pub base_payload: String,
+    #[serde(default)]
+    pub locked: bool,
+    #[serde(skip_serializing, default)]
+    pub lock_wrap: String,
     pub rev: i64,
     pub dirty: bool,
     pub deleted: bool,
@@ -59,6 +63,8 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
             payload    TEXT NOT NULL,
             scope      TEXT NOT NULL DEFAULT 'org',
             base_payload TEXT NOT NULL DEFAULT '',
+            locked     INTEGER NOT NULL DEFAULT 0,
+            lock_wrap  TEXT NOT NULL DEFAULT '',
             rev        INTEGER NOT NULL DEFAULT 0,
             dirty      INTEGER NOT NULL DEFAULT 1,
             deleted    INTEGER NOT NULL DEFAULT 0,
@@ -85,6 +91,18 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
         .any(|name| name == "base_payload");
     if !has_base {
         conn.execute("ALTER TABLE items ADD COLUMN base_payload TEXT NOT NULL DEFAULT ''", [])?;
+    }
+
+    let columns: Vec<String> = conn
+        .prepare("PRAGMA table_info(items)")?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .filter_map(Result::ok)
+        .collect();
+    if !columns.iter().any(|c| c == "locked") {
+        conn.execute("ALTER TABLE items ADD COLUMN locked INTEGER NOT NULL DEFAULT 0", [])?;
+    }
+    if !columns.iter().any(|c| c == "lock_wrap") {
+        conn.execute("ALTER TABLE items ADD COLUMN lock_wrap TEXT NOT NULL DEFAULT ''", [])?;
     }
 
     Ok(conn)
@@ -138,7 +156,7 @@ pub fn set_cursor(conn: &Connection, org_id: &str, cursor: i64) -> rusqlite::Res
 
 pub fn list_items(conn: &Connection, org_id: &str) -> rusqlite::Result<Vec<ItemRow>> {
     let mut stmt = conn.prepare(
-        "SELECT item_id, org_id, item_type, payload, scope, base_payload, rev, dirty, deleted, updated_at
+        "SELECT item_id, org_id, item_type, payload, scope, base_payload, locked, lock_wrap, rev, dirty, deleted, updated_at
          FROM items WHERE org_id = ?1 AND deleted = 0
          ORDER BY updated_at DESC",
     )?;
@@ -148,7 +166,7 @@ pub fn list_items(conn: &Connection, org_id: &str) -> rusqlite::Result<Vec<ItemR
 
 pub fn list_deleted(conn: &Connection, org_id: &str) -> rusqlite::Result<Vec<ItemRow>> {
     let mut stmt = conn.prepare(
-        "SELECT item_id, org_id, item_type, payload, scope, base_payload, rev, dirty, deleted, updated_at
+        "SELECT item_id, org_id, item_type, payload, scope, base_payload, locked, lock_wrap, rev, dirty, deleted, updated_at
          FROM items WHERE org_id = ?1 AND deleted = 1
          ORDER BY updated_at DESC LIMIT 200",
     )?;
@@ -168,7 +186,7 @@ pub fn purge_all_deleted(conn: &Connection, org_id: &str) -> rusqlite::Result<us
 
 pub fn list_dirty(conn: &Connection, org_id: &str) -> rusqlite::Result<Vec<ItemRow>> {
     let mut stmt = conn.prepare(
-        "SELECT item_id, org_id, item_type, payload, scope, base_payload, rev, dirty, deleted, updated_at
+        "SELECT item_id, org_id, item_type, payload, scope, base_payload, locked, lock_wrap, rev, dirty, deleted, updated_at
          FROM items WHERE org_id = ?1 AND dirty = 1",
     )?;
     let rows = stmt.query_map(params![org_id], map_item)?;
@@ -177,7 +195,7 @@ pub fn list_dirty(conn: &Connection, org_id: &str) -> rusqlite::Result<Vec<ItemR
 
 pub fn get_item(conn: &Connection, item_id: &str) -> rusqlite::Result<Option<ItemRow>> {
     conn.query_row(
-        "SELECT item_id, org_id, item_type, payload, scope, base_payload, rev, dirty, deleted, updated_at
+        "SELECT item_id, org_id, item_type, payload, scope, base_payload, locked, lock_wrap, rev, dirty, deleted, updated_at
          FROM items WHERE item_id = ?1",
         params![item_id],
         map_item,
@@ -187,8 +205,8 @@ pub fn get_item(conn: &Connection, item_id: &str) -> rusqlite::Result<Option<Ite
 
 pub fn save_item(conn: &Connection, item: &ItemRow) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT INTO items(item_id, org_id, item_type, payload, scope, base_payload, rev, dirty, deleted, updated_at)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+        "INSERT INTO items(item_id, org_id, item_type, payload, scope, base_payload, locked, lock_wrap, rev, dirty, deleted, updated_at)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
          ON CONFLICT(item_id) DO UPDATE SET
             item_type = excluded.item_type,
             payload   = excluded.payload,
@@ -205,6 +223,8 @@ pub fn save_item(conn: &Connection, item: &ItemRow) -> rusqlite::Result<()> {
             item.payload,
             item.scope,
             item.base_payload,
+            item.locked as i32,
+            item.lock_wrap,
             item.rev,
             item.dirty as i32,
             item.deleted as i32,
@@ -236,9 +256,71 @@ fn map_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<ItemRow> {
         payload: r.get(3)?,
         scope: r.get(4)?,
         base_payload: r.get(5)?,
-        rev: r.get(6)?,
-        dirty: r.get::<_, i32>(7)? != 0,
-        deleted: r.get::<_, i32>(8)? != 0,
-        updated_at: r.get(9)?,
+        locked: r.get::<_, i32>(6)? != 0,
+        lock_wrap: r.get(7)?,
+        rev: r.get(8)?,
+        dirty: r.get::<_, i32>(9)? != 0,
+        deleted: r.get::<_, i32>(10)? != 0,
+        updated_at: r.get(11)?,
     })
+}
+
+
+/// 设置/清除密码锁（payload/base 已由调用方按锁定格式处理）。
+pub fn set_locked(
+    conn: &Connection,
+    item_id: &str,
+    locked: bool,
+    lock_wrap: &str,
+    payload: &str,
+    base_payload: &str,
+    dirty: Option<bool>,
+) -> rusqlite::Result<()> {
+    match dirty {
+        Some(flag) => conn.execute(
+            "UPDATE items SET locked = ?2, lock_wrap = ?3, payload = ?4, base_payload = ?5, dirty = ?6 WHERE item_id = ?1",
+            params![item_id, locked as i32, lock_wrap, payload, base_payload, flag as i32],
+        )?,
+        None => conn.execute(
+            "UPDATE items SET locked = ?2, lock_wrap = ?3, payload = ?4, base_payload = ?5 WHERE item_id = ?1",
+            params![item_id, locked as i32, lock_wrap, payload, base_payload],
+        )?,
+    };
+    Ok(())
+}
+
+/// 从远端接收一个密码锁定的条目：先缓存密文，解锁后再转成本地格式。
+pub fn adopt_locked(
+    conn: &Connection,
+    item: &ItemRow,
+    lock_wrap: &str,
+    nonce_b64: &str,
+    ciphertext_b64: &str,
+) -> rusqlite::Result<()> {
+    let payload = format!("r2:{nonce_b64}:{ciphertext_b64}");
+    conn.execute(
+        "INSERT INTO items(item_id, org_id, item_type, payload, scope, base_payload, locked, lock_wrap, rev, dirty, deleted, updated_at)
+         VALUES(?1, ?2, ?3, ?4, ?5, '', 1, ?6, ?7, 0, 0, ?8)
+         ON CONFLICT(item_id) DO UPDATE SET
+            item_type = excluded.item_type,
+            payload   = excluded.payload,
+            scope     = excluded.scope,
+            locked    = 1,
+            lock_wrap = excluded.lock_wrap,
+            rev       = excluded.rev,
+            dirty     = 0,
+            deleted   = 0,
+            updated_at = excluded.updated_at",
+        params![
+            item.item_id,
+            item.org_id,
+            item.item_type,
+            payload,
+            item.scope,
+            lock_wrap,
+            item.rev,
+            item.updated_at
+        ],
+    )?;
+    Ok(())
 }

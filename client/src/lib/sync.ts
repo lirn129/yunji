@@ -16,6 +16,14 @@ interface Sealed {
   ciphertext: string
 }
 
+function isLockedWrap(wrappedKey: string): boolean {
+  try {
+    return atob(wrappedKey).charCodeAt(0) === 2
+  } catch {
+    return false
+  }
+}
+
 function now(): string {
   return new Date().toISOString()
 }
@@ -62,7 +70,23 @@ async function applyRemote(org: OrgRow, remote: RemoteItem): Promise<void> {
   if (remote.deviceId === deviceId() && local) return
 
   const opened = await openRemote(org, remote)
-  if (opened === null) return
+  if (opened === null) {
+    // 密码锁定的条目：缓存密文，等用户输入密码
+    if (isLockedWrap(remote.wrappedKey)) {
+      await invoke('item_adopt_locked', {
+        itemId: remote.itemId,
+        orgId: org.org_id,
+        itemType: remote.type,
+        scope: 'org',
+        wrappedKey: remote.wrappedKey,
+        nonce: remote.nonce,
+        ciphertext: remote.ciphertext,
+        rev: remote.rev,
+        updatedAt: remote.updatedAt,
+      })
+    }
+    return
+  }
 
   // 本地有未推送的修改时，先把本地版本存为冲突副本，避免丢数据
   if (local?.dirty && local.rev !== remote.rev) {
@@ -135,6 +159,7 @@ async function resolveConflict(org: OrgRow, local: ItemRow): Promise<void> {
     payload: withConflictTitle(local.payload, '冲突副本'),
     scope: local.scope ?? 'org',
     base_payload: '',
+    locked: false,
     rev: 0,
     dirty: true,
     deleted: false,
@@ -151,6 +176,8 @@ export async function syncOrg(org: OrgRow): Promise<SyncResult> {
 
   const dirty = await invoke<ItemRow[]>('item_list_dirty', { orgId: org.org_id })
   for (const item of dirty) {
+    // 密码锁定且本次会话未解锁：跳过，等用户解锁
+    if (item.locked && !item.payload) continue
     try {
       if (item.deleted) {
         if (item.rev > 0) {
@@ -160,11 +187,11 @@ export async function syncOrg(org: OrgRow): Promise<SyncResult> {
           await invoke('item_delete', { itemId: item.item_id })
         }
       } else {
-        const sealed = await invoke<Sealed>('seal_item', {
-          scope: item.scope ?? 'org',
-          omk: org.omk,
+        const sealed = await invoke<Sealed>('seal_item_for_sync', {
           itemId: item.item_id,
           itemType: item.item_type,
+          scope: item.scope ?? 'org',
+          omk: org.omk,
           payload: item.payload,
         })
         const res = await api.putItem(

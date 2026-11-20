@@ -9,6 +9,7 @@ import NoteEditor from './components/NoteEditor.vue'
 import TodoEditor from './components/TodoEditor.vue'
 import Modal from './components/Modal.vue'
 import VirtualList from './components/VirtualList.vue'
+import UnlockPanel from './components/UnlockPanel.vue'
 
 const session = useSession()
 
@@ -618,7 +619,10 @@ async function logout() {
             <span class="item-main">
               <span class="item-title">
                 <span v-if="isPinned(item)" class="pin">📌</span>
-                <span v-if="item.scope === 'private'" class="pin" title="仅自己可见">🔒</span>{{ titleOf(item) }}
+                <span v-if="item.scope === 'private'" class="pin" title="仅自己可见">🔒</span>
+                <span v-if="item.locked" class="pin" title="密码保护">🔑</span>{{
+                  item.locked && !item.payload ? '已锁定条目' : titleOf(item)
+                }}
               </span>
               <span class="item-preview">{{ previewOf(item) }}</span>
               <span v-if="tagsOf(item).length" class="item-tags">
@@ -646,8 +650,10 @@ async function logout() {
               <span v-if="isPinned(item)" class="pin">📌</span>
               <span v-if="item.scope === 'private'" class="pin" title="仅自己可见">🔒</span>{{ titleOf(item) }}
             </span>
-            <span class="item-preview">{{ previewOf(item) }}</span>
-            <span v-if="tagsOf(item).length" class="item-tags">
+            <span class="item-preview">{{
+              item.locked && !item.payload ? '输入密码后查看内容' : previewOf(item)
+            }}</span>
+            <span v-if="!item.locked && tagsOf(item).length" class="item-tags">
               <span v-for="tag in tagsOf(item).slice(0, 3)" :key="tag" class="item-tag">#{{ tag }}</span>
             </span>
           </span>
@@ -668,14 +674,19 @@ async function logout() {
 
     <main class="editor">
       <button class="back" @click="session.selectedItemId = ''">‹ 列表</button>
+      <UnlockPanel
+        v-if="session.selectedItem && session.selectedItem.locked && !session.selectedItem.payload"
+        :key="session.selectedItemId + ':' + session.unlockNonce"
+        :item="session.selectedItem"
+      />
       <NoteEditor
-        v-if="session.selectedItem && session.selectedItem.item_type === 'note'"
-        :key="session.selectedItemId"
+        v-else-if="session.selectedItem && session.selectedItem.item_type === 'note'"
+        :key="session.selectedItemId + ':' + session.unlockNonce"
         :item="session.selectedItem"
       />
       <TodoEditor
         v-else-if="session.selectedItem && session.selectedItem.item_type === 'todo'"
-        :key="session.selectedItemId"
+        :key="session.selectedItemId + ':' + session.unlockNonce"
         :item="session.selectedItem"
       />
       <div v-else class="empty-editor">

@@ -5,6 +5,7 @@ import { REPEAT_OPTIONS, nextOccurrence, normalizeRepeat } from '../lib/repeat'
 import { useSession } from '../stores/session'
 import ItemPermissions from './ItemPermissions.vue'
 import ItemHistory from './ItemHistory.vue'
+import PasswordMenu from './PasswordMenu.vue'
 
 const props = defineProps<{ item: ItemRow }>()
 const session = useSession()
@@ -42,6 +43,7 @@ const remaining = computed(() => draft.items.filter((i) => !i.done).length)
 const hint = ref('')
 const showAcl = ref(false)
 const showHistory = ref(false)
+const showLock = ref(false)
 
 function isOverdue(entry: { done: boolean; due?: string | null }): boolean {
   if (entry.done || !entry.due) return false
@@ -131,6 +133,7 @@ onBeforeUnmount(() => {
       </button>
       <button class="meta-btn" @click="showAcl = true">权限</button>
       <button class="meta-btn" @click="showHistory = true">历史</button>
+      <button class="meta-btn" @click="showLock = true">{{ item.locked ? '🔑 密码' : '🔒 加密' }}</button>
       <button class="scope-toggle" :class="{ on: scope === 'private' }" @click="toggleScope">
         {{ scope === 'private' ? '🔒 仅自己' : '👥 组织可见' }}
       </button>
@@ -161,6 +164,12 @@ onBeforeUnmount(() => {
 
     <ItemPermissions v-if="showAcl" :item="item" @close="showAcl = false" />
     <ItemHistory v-if="showHistory" :item="item" @close="showHistory = false" />
+    <PasswordMenu
+      v-if="showLock"
+      :item="item"
+      @close="showLock = false"
+      @done="(message) => (session.status = message)"
+    />
   </div>
 </template>
 

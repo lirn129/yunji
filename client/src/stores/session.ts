@@ -58,6 +58,7 @@ export const useSession = defineStore('session', {
     deletedItems: [] as ItemRow[],
     reminderLog: [] as ReminderLogEntry[],
     undoTarget: null as ItemRow | null,
+    unlockNonce: 0,
     syncing: false,
     status: '',
     error: '',
@@ -595,6 +596,7 @@ export const useSession = defineStore('session', {
         payload,
         scope: 'org',
         base_payload: '',
+        locked: false,
         rev: 0,
         dirty: true,
         deleted: false,
@@ -672,6 +674,29 @@ export const useSession = defineStore('session', {
       await this.reloadItems()
       await this.loadDeleted()
       this.reindexItem(row)
+    },
+
+    async unlockItem(itemId: string, password: string) {
+      await invoke('item_unlock', { itemId, password })
+      await this.reloadItems()
+      this.unlockNonce += 1
+    },
+
+    async lockItem(itemId: string, password: string) {
+      await invoke('item_lock', { itemId, password })
+      await this.reloadItems()
+      this.unlockNonce += 1
+    },
+
+    async changeItemPassword(itemId: string, oldPassword: string, newPassword: string) {
+      await invoke('item_change_password', { itemId, oldPassword, newPassword })
+      await this.reloadItems()
+    },
+
+    async removeItemPassword(itemId: string, password: string) {
+      await invoke('item_remove_password', { itemId, password })
+      await this.reloadItems()
+      this.unlockNonce += 1
     },
 
     async loadDeleted() {

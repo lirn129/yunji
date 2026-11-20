@@ -84,6 +84,20 @@ payload      = AES-256-GCM(item_key,
 - 条目密钥 `item_key` 每条独立：即使 OMK 泄露，已知明文攻击面也被局限在单条
 - 标题也加密；列表排序只用服务端 `updated_at` 与本地明文缓存
 
+**密码锁定（wrapped_key v2）**
+
+```
+KEK        = Argon2id(password, salt(16), m=64MiB, t=3, p=1)
+wrapped_key = 0x02 || salt(16) || AES-256-GCM(KEK, aad=item_id, pt=item_key)
+本地 payload = "p2:" + b64(AES-256-GCM(item_key, aad="knot-locked:"+item_id, pt=JSON))
+拉取缓存     = "r2:" + b64(nonce) + ":" + b64(ciphertext)   // 远端密文，解锁前不解
+```
+
+- 服务端只看到 `0x02` 开头的盲数据，无法区分密码
+- `item_key` 只在解锁后的进程内存中存在；重启必须重新输入
+- 改密码只重包裹 `item_key`（`0x02||salt'||AEAD(KEK', item_key)`），内容不动
+- 取消密码：解密后用 vault key 重新封装为 `v1:`
+
 **类型**
 
 ```jsonc
