@@ -144,6 +144,27 @@ fn item_list(org_id: String, state: State<'_, AppState>) -> Result<Vec<store::It
 }
 
 #[tauri::command]
+fn item_list_deleted(org_id: String, state: State<'_, AppState>) -> Result<Vec<store::ItemRow>, String> {
+    let rows = {
+        let conn = state.db.lock().map_err(|_| "数据库锁损坏".to_string())?;
+        store::list_deleted(&conn, &org_id).map_err(|e| e.to_string())?
+    };
+    Ok(decrypt_rows(&state, rows))
+}
+
+#[tauri::command]
+fn item_purge(item_id: String, state: State<'_, AppState>) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|_| "数据库锁损坏".to_string())?;
+    store::purge(&conn, &item_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn trash_empty(org_id: String, state: State<'_, AppState>) -> Result<usize, String> {
+    let conn = state.db.lock().map_err(|_| "数据库锁损坏".to_string())?;
+    store::purge_all_deleted(&conn, &org_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn item_list_dirty(org_id: String, state: State<'_, AppState>) -> Result<Vec<store::ItemRow>, String> {
     let rows = {
         let conn = state.db.lock().map_err(|_| "数据库锁损坏".to_string())?;
@@ -251,6 +272,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             if cfg!(debug_assertions) {
                 app.handle().plugin(
@@ -287,6 +309,9 @@ pub fn run() {
             org_remove,
             item_list,
             item_list_dirty,
+            item_list_deleted,
+            item_purge,
+            trash_empty,
             item_get,
             item_save,
             item_delete,

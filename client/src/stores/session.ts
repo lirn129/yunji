@@ -2,7 +2,15 @@ import { defineStore } from 'pinia'
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { api, clearTokens, errorMessage, getAccessToken, login, platform, serverUrl } from '../lib/api'
-import { fireDueReminders } from '../lib/reminders'
+import {
+  clearReminderLog,
+  fireDueReminders,
+  forgetNotified,
+  loadReminderLog,
+  saveReminderLog,
+  type ReminderLogEntry,
+} from '../lib/reminders'
+import { nextOccurrence, normalizeRepeat, toLocalInput } from '../lib/repeat'
 import { syncOrg } from '../lib/sync'
 import type { IdentityInfo, ItemRow, NotePayload, OrgRow, TodoPayload, TodoView } from '../lib/types'
 
@@ -13,6 +21,7 @@ let unlistenError: UnlistenFn | undefined
 let syncTimer: number | undefined
 let pollTimer: number | undefined
 let reminderTimer: number | undefined
+let undoTimer: number | undefined
 
 function emptyNote(): NotePayload {
   return { title: '', body: '', tags: [], attachments: [], pinned: false }
@@ -41,8 +50,12 @@ export const useSession = defineStore('session', {
     currentOrgId: '',
     items: [] as ItemRow[],
     selectedItemId: '',
-    view: 'org' as 'org' | 'todos',
+    view: 'org' as 'org' | 'todos' | 'reminders',
     allTodos: [] as TodoView[],
+    activeTag: '',
+    deletedItems: [] as ItemRow[],
+    reminderLog: [] as ReminderLogEntry[],
+    undoTarget: null as ItemRow | null,
     syncing: false,
     status: '',
     error: '',
@@ -71,6 +84,25 @@ export const useSession = defineStore('session', {
     },
     openTodoCount(state): number {
       return state.allTodos.length
+    },
+    tagStats(state): Array<{ tag: string; count: number }> {
+      const counts = new Map<string, number>()
+      for (const item of state.items) {
+        try {
+          const payload = JSON.parse(item.payload) as { tags?: string[] }
+          for (const tag of payload.tags ?? []) {
+            const key = tag.trim()
+            if (!key) continue
+            counts.set(key, (counts.get(key) ?? 0) + 1)
+          }
+        } catch {
+          // 忽略损坏条目
+        }
+      }
+      return Array.from(counts.entries())
+        .map(([tag, count]) => ({ tag, count }))
+        .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag))
+        .slice(0, 16)
     },
   },
 
@@ -108,6 +140,7 @@ export const useSession = defineStore('session', {
 
       if (!this.currentOrgId && this.orgs.length > 0) await this.selectOrg(this.orgs[0].org_id)
       await this.loadAllTodos()
+      this.reminderLog = loadReminderLog()
       this.startReminderTimer()
     },
 
@@ -301,6 +334,7 @@ export const useSession = defineStore('session', {
       this.items = []
       this.selectedItemId = ''
       this.view = 'org'
+      this.activeTag = ''
       await this.loadAllTodos()
       if (this.orgs.length > 0) await this.selectOrg(this.orgs[0].org_id)
     },
@@ -309,15 +343,17 @@ export const useSession = defineStore('session', {
       this.currentOrgId = orgId
       this.selectedItemId = ''
       this.view = 'org'
+      this.activeTag = ''
       await this.reloadItems()
       await this.startRealtime()
       this.sync().catch(() => undefined)
       void this.loadAllTodos()
     },
 
-    setView(view: 'org' | 'todos') {
+    setView(view: 'org' | 'todos' | 'reminders') {
       this.view = view
       if (view === 'todos') void this.loadAllTodos()
+      if (view === 'reminders') this.reminderLog = loadReminderLog()
     },
 
     /** 聚合所有组织的未完成待办，按到期时间排序。 */
@@ -375,7 +411,17 @@ export const useSession = defineStore('session', {
       const entry = payload.items?.find((e) => e.id === todo.entry.id)
       if (!entry) return
 
-      entry.done = !entry.done
+      const repeat = normalizeRepeat(entry.repeat)
+      if (!entry.done && repeat !== 'none') {
+        // 重复待办：顺延到下一次，而不是标记完成
+        const previousDue = entry.due ?? ''
+        entry.due = nextOccurrence(entry.due, repeat)
+        entry.done = false
+        forgetNotified(item.item_id, entry.id, previousDue)
+        this.status = `已顺延到 ${entry.due.replace('T', ' ')}`
+      } else {
+        entry.done = !entry.done
+      }
       await invoke('item_save', {
         item: {
           ...item,
@@ -398,6 +444,50 @@ export const useSession = defineStore('session', {
       this.selectedItemId = itemId
     },
 
+    openReminder(log: ReminderLogEntry) {
+      void this.openTodo(log.orgId, log.itemId)
+      this.view = 'org'
+    },
+
+    /** 稍后提醒：把待办到期时间推后 N 分钟，并允许再次提醒。 */
+    async snooze(log: ReminderLogEntry, minutes: number) {
+      const items = log.orgId === this.currentOrgId
+        ? this.items
+        : await invoke<ItemRow[]>('item_list', { orgId: log.orgId })
+      const item = items.find((i) => i.item_id === log.itemId)
+      if (!item) return
+
+      let payload: TodoPayload
+      try {
+        payload = JSON.parse(item.payload) as TodoPayload
+      } catch {
+        return
+      }
+      const entry = payload.items?.find((e) => e.id === log.entryId)
+      if (!entry) return
+
+      const previousDue = entry.due ?? ''
+      entry.due = toLocalInput(new Date(Date.now() + minutes * 60_000))
+      entry.done = false
+
+      await invoke('item_save', {
+        item: { ...item, payload: JSON.stringify(payload), dirty: true, updated_at: new Date().toISOString() },
+      })
+      forgetNotified(item.item_id, entry.id, previousDue)
+
+      this.reminderLog = this.reminderLog.filter((e) => e.id !== log.id)
+      saveReminderLog(this.reminderLog)
+      this.status = `已推迟 ${minutes} 分钟`
+
+      if (log.orgId === this.currentOrgId) await this.reloadItems()
+      await this.loadAllTodos()
+    },
+
+    clearReminderHistory() {
+      clearReminderLog()
+      this.reminderLog = []
+    },
+
     /** 每分钟检查到期提醒；系统通知 + 站内提示。 */
     startReminderTimer() {
       window.clearInterval(reminderTimer)
@@ -406,6 +496,7 @@ export const useSession = defineStore('session', {
         try {
           const fired = await fireDueReminders(this.allTodos)
           if (fired.length > 0) {
+            this.reminderLog = [...fired, ...this.reminderLog].slice(0, 200)
             this.status = `已提醒 ${fired.length} 条到期待办`
           }
         } catch {
@@ -504,6 +595,60 @@ export const useSession = defineStore('session', {
       this.items = this.items.filter((i) => i.item_id !== itemId)
       this.selectedItemId = this.items[0]?.item_id ?? ''
       void this.loadAllTodos()
+
+      this.undoTarget = tombstone
+      window.clearTimeout(undoTimer)
+      undoTimer = window.setTimeout(() => {
+        this.undoTarget = null
+      }, 8000)
+    },
+
+    async undoDelete() {
+      const target = this.undoTarget
+      if (!target) return
+      window.clearTimeout(undoTimer)
+      this.undoTarget = null
+      await this.restoreRow({ ...target, deleted: false, dirty: true, updated_at: new Date().toISOString() })
+    },
+
+    async restoreRow(row: ItemRow) {
+      await invoke('item_save', { item: row })
+      await this.reloadItems()
+      await this.loadDeleted()
+      await this.loadAllTodos()
+    },
+
+    async loadDeleted() {
+      if (!this.currentOrgId) {
+        this.deletedItems = []
+        return
+      }
+      this.deletedItems = await invoke<ItemRow[]>('item_list_deleted', { orgId: this.currentOrgId })
+    },
+
+    async restoreItem(itemId: string) {
+      const row = this.deletedItems.find((i) => i.item_id === itemId)
+      if (!row) return
+      await this.restoreRow({ ...row, deleted: false, dirty: true, updated_at: new Date().toISOString() })
+    },
+
+    async purgeItem(itemId: string) {
+      const row = this.deletedItems.find((i) => i.item_id === itemId)
+      // 先确保墓碑已上传，否则其他设备仍会看到该条
+      if (row?.dirty) await this.sync()
+      await invoke('item_purge', { itemId })
+      this.deletedItems = this.deletedItems.filter((i) => i.item_id !== itemId)
+    },
+
+    async emptyTrash() {
+      if (!this.currentOrgId) return
+      if (this.deletedItems.some((i) => i.dirty)) await this.sync()
+      await invoke('trash_empty', { orgId: this.currentOrgId })
+      this.deletedItems = []
+    },
+
+    setTag(tag: string) {
+      this.activeTag = this.activeTag === tag ? '' : tag
     },
 
     async sync() {

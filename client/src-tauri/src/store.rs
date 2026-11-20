@@ -116,6 +116,26 @@ pub fn list_items(conn: &Connection, org_id: &str) -> rusqlite::Result<Vec<ItemR
     rows.collect()
 }
 
+pub fn list_deleted(conn: &Connection, org_id: &str) -> rusqlite::Result<Vec<ItemRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT item_id, org_id, item_type, payload, rev, dirty, deleted, updated_at
+         FROM items WHERE org_id = ?1 AND deleted = 1
+         ORDER BY updated_at DESC LIMIT 200",
+    )?;
+    let rows = stmt.query_map(params![org_id], map_item)?;
+    rows.collect()
+}
+
+/// 彻底删除本地副本（服务端墓碑由清理任务处理）。
+pub fn purge(conn: &Connection, item_id: &str) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM items WHERE item_id = ?1", params![item_id])?;
+    Ok(())
+}
+
+pub fn purge_all_deleted(conn: &Connection, org_id: &str) -> rusqlite::Result<usize> {
+    conn.execute("DELETE FROM items WHERE org_id = ?1 AND deleted = 1", params![org_id])
+}
+
 pub fn list_dirty(conn: &Connection, org_id: &str) -> rusqlite::Result<Vec<ItemRow>> {
     let mut stmt = conn.prepare(
         "SELECT item_id, org_id, item_type, payload, rev, dirty, deleted, updated_at

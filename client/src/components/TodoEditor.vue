@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref } from 'vue'
-import type { ItemRow, TodoPayload } from '../lib/types'
+import type { ItemRow, TodoEntry, TodoPayload } from '../lib/types'
+import { REPEAT_OPTIONS, nextOccurrence, normalizeRepeat } from '../lib/repeat'
 import { useSession } from '../stores/session'
 
 const props = defineProps<{ item: ItemRow }>()
@@ -17,7 +18,11 @@ function parse(payload: string): TodoPayload {
     const parsed = JSON.parse(payload) as TodoPayload
     return {
       title: parsed.title ?? '',
-      items: (parsed.items ?? []).map((entry) => ({ ...entry, due: normalizeDue(entry.due) })),
+      items: (parsed.items ?? []).map((entry) => ({
+        ...entry,
+        due: normalizeDue(entry.due),
+        repeat: normalizeRepeat(entry.repeat),
+      })),
       pinned: parsed.pinned ?? false,
     }
   } catch {
@@ -31,6 +36,7 @@ const confirming = ref(false)
 let timer: number | undefined
 
 const remaining = computed(() => draft.items.filter((i) => !i.done).length)
+const hint = ref('')
 
 function isOverdue(entry: { done: boolean; due?: string | null }): boolean {
   if (entry.done || !entry.due) return false
@@ -70,8 +76,17 @@ function removeItem(id: string) {
   scheduleSave()
 }
 
-function toggle(entry: { done: boolean }) {
-  entry.done = !entry.done
+function toggle(entry: TodoEntry) {
+  const repeat = normalizeRepeat(entry.repeat)
+  if (!entry.done && repeat !== 'none') {
+    // 重复待办：完成即顺延到下一次
+    entry.due = nextOccurrence(entry.due, repeat)
+    entry.done = false
+    hint.value = `已顺延到 ${entry.due.replace('T', ' ')}`
+    window.setTimeout(() => (hint.value = ''), 2600)
+  } else {
+    entry.done = !entry.done
+  }
   scheduleSave()
 }
 
@@ -97,6 +112,7 @@ onBeforeUnmount(() => {
       <span class="kind">待办</span>
       <span class="state">{{ saved ? '已保存' : '编辑中…' }}</span>
       <span class="count">剩余 {{ remaining }} / {{ draft.items.length }}</span>
+      <span v-if="hint" class="hint">{{ hint }}</span>
       <button class="pin-toggle" :class="{ on: draft.pinned }" @click="togglePin">
         {{ draft.pinned ? '📌 已置顶' : '📌 置顶' }}
       </button>
@@ -115,6 +131,11 @@ onBeforeUnmount(() => {
         <input type="checkbox" :checked="entry.done" @change="toggle(entry)" />
         <input v-model="entry.text" class="todo-text" placeholder="要做的事…" @input="scheduleSave" />
         <input v-model="entry.due" type="datetime-local" class="due" @change="scheduleSave" />
+        <select v-model="entry.repeat" class="repeat" @change="scheduleSave">
+          <option v-for="option in REPEAT_OPTIONS" :key="option.value" :value="option.value">
+            {{ option.label }}
+          </option>
+        </select>
         <button class="remove" @click="removeItem(entry.id)">✕</button>
       </div>
       <button class="add" @click="addItem">＋ 添加一项</button>
@@ -231,6 +252,24 @@ onBeforeUnmount(() => {
 
 .todo.overdue .due {
   color: #dc2626;
+}
+
+.hint {
+  font-size: 11px;
+  color: var(--accent);
+}
+
+.repeat {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 12px;
+  border-radius: 6px;
+  padding: 3px 4px;
+}
+
+.repeat:hover {
+  border-color: var(--border);
 }
 
 .due {

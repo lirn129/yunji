@@ -31,6 +31,7 @@ export interface TodoEntry {
   text: string
   done: boolean
   due?: string | null
+  repeat?: 'none' | 'daily' | 'weekdays' | 'weekly' | 'monthly'
 }
 
 export interface Attachment {
@@ -52,6 +53,7 @@ export interface TodoPayload {
   title: string
   items: TodoEntry[]
   pinned?: boolean
+  tags?: string[]
 }
 
 export type Payload = NotePayload | TodoPayload

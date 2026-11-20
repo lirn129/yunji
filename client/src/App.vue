@@ -20,6 +20,7 @@ const showInvite = ref(false)
 const showSettings = ref(false)
 const showMembers = ref(false)
 const showOrgSettings = ref(false)
+const showTrash = ref(false)
 
 const query = ref('')
 const orgName = ref('')
@@ -80,6 +81,11 @@ function titleOf(item: ItemRow): string {
   return typeof title === 'string' && title.trim() ? title : '未命名'
 }
 
+function tagsOf(item: ItemRow): string[] {
+  const tags = parsePayload(item).tags
+  return Array.isArray(tags) ? (tags as string[]) : []
+}
+
 function isPinned(item: ItemRow): boolean {
   return parsePayload(item).pinned === true
 }
@@ -96,9 +102,11 @@ function searchable(item: ItemRow): string {
 }
 
 const filteredItems = computed(() => {
+  let items = session.sortedItems
+  if (session.activeTag) items = items.filter((item) => tagsOf(item).includes(session.activeTag))
   const q = query.value.trim().toLowerCase()
-  if (!q) return session.sortedItems
-  return session.sortedItems.filter((item) => searchable(item).includes(q))
+  if (q) items = items.filter((item) => searchable(item).includes(q))
+  return items
 })
 
 function previewOf(item: ItemRow): string {
@@ -217,6 +225,11 @@ async function openMembers() {
   members.value = []
   invites.value = []
   await Promise.all([loadMembers(), loadInvites()])
+}
+
+async function openTrash() {
+  await session.loadDeleted()
+  showTrash.value = true
 }
 
 async function openOrgSettings() {
@@ -364,6 +377,15 @@ async function logout() {
         </span>
       </button>
 
+      <button
+        class="nav-todos"
+        :class="{ active: session.view === 'reminders' }"
+        @click="session.setView('reminders')"
+      >
+        <span>🔔 提醒中心</span>
+        <span v-if="session.reminderLog.length" class="nav-count">{{ session.reminderLog.length }}</span>
+      </button>
+
       <div class="section-label">组织</div>
       <nav class="orgs">
         <button
@@ -429,6 +451,30 @@ async function logout() {
       </div>
     </section>
 
+    <!-- 提醒中心 -->
+    <section v-else-if="session.view === 'reminders'" class="list">
+      <header>
+        <h2>提醒中心</h2>
+        <button v-if="session.reminderLog.length" class="ghost" @click="session.clearReminderHistory()">清除记录</button>
+      </header>
+      <div class="todos-view">
+        <div v-for="log in session.reminderLog" :key="log.id" class="reminder-row">
+          <div class="reminder-main">
+            <span class="reminder-text">⏰ {{ log.text || '待办到期' }}</span>
+            <span class="todo-meta">
+              {{ log.orgName }} · {{ log.itemTitle || '待办清单' }} · 到期 {{ log.due.replace('T', ' ') }}
+            </span>
+          </div>
+          <div class="reminder-actions">
+            <button class="mini" @click="session.openReminder(log)">打开</button>
+            <button class="mini" @click="session.snooze(log, 10)">+10 分</button>
+            <button class="mini" @click="session.snooze(log, 60)">+1 时</button>
+          </div>
+        </div>
+        <p v-if="session.reminderLog.length === 0" class="empty-hint">还没有提醒记录。</p>
+      </div>
+    </section>
+
     <!-- 组织内容 -->
     <section v-else class="list">
       <header>
@@ -436,6 +482,7 @@ async function logout() {
         <div class="list-actions">
           <button class="ghost" :disabled="!canManage" @click="showInvite = true">邀请</button>
           <button class="ghost" @click="openMembers">成员</button>
+          <button class="ghost" title="回收站" @click="openTrash">🗑</button>
           <button class="ghost" title="组织设置" @click="openOrgSettings">⚙</button>
         </div>
       </header>
@@ -443,6 +490,18 @@ async function logout() {
       <div class="new-row">
         <button class="primary-soft" @click="session.newItem('note')">＋ 笔记</button>
         <button class="primary-soft" @click="session.newItem('todo')">＋ 待办</button>
+      </div>
+
+      <div v-if="session.tagStats.length" class="tag-row">
+        <button
+          v-for="t in session.tagStats"
+          :key="t.tag"
+          class="tag-chip"
+          :class="{ active: session.activeTag === t.tag }"
+          @click="session.setTag(t.tag)"
+        >
+          #{{ t.tag }}<span class="tag-count">{{ t.count }}</span>
+        </button>
       </div>
 
       <div class="search-row">
@@ -464,6 +523,9 @@ async function logout() {
               <span v-if="isPinned(item)" class="pin">📌</span>{{ titleOf(item) }}
             </span>
             <span class="item-preview">{{ previewOf(item) }}</span>
+            <span v-if="tagsOf(item).length" class="item-tags">
+              <span v-for="tag in tagsOf(item).slice(0, 3)" :key="tag" class="item-tag">#{{ tag }}</span>
+            </span>
           </span>
           <span class="item-meta">
             {{ shortDate(item.updated_at) }}
@@ -495,7 +557,15 @@ async function logout() {
         :item="session.selectedItem"
       />
       <div v-else class="empty-editor">
-        <p>{{ session.view === 'todos' ? '从左侧选择一条待办' : '选择左侧记录，或新建一条' }}</p>
+        <p>
+          {{
+            session.view === 'todos'
+              ? '从左侧选择一条待办'
+              : session.view === 'reminders'
+                ? '提醒中心记录在左侧，点「打开」跳转到条目'
+                : '选择左侧记录，或新建一条'
+          }}
+        </p>
       </div>
     </main>
   </div>
@@ -582,6 +652,28 @@ async function logout() {
     <p v-if="modalError" class="error">{{ modalError }}</p>
   </Modal>
 
+  <Modal v-if="showTrash" title="回收站" @close="showTrash = false">
+    <ul class="members">
+      <li v-for="item in session.deletedItems" :key="item.item_id">
+        <span class="member-main">
+          <span>{{ titleOf(item) }}</span>
+          <span class="mono">{{ item.item_type === 'todo' ? '待办' : '笔记' }} · {{ shortDate(item.updated_at) }}</span>
+        </span>
+        <button class="mini" @click="session.restoreItem(item.item_id)">恢复</button>
+        <button class="mini danger" @click="session.purgeItem(item.item_id)">彻底删除</button>
+      </li>
+      <p v-if="session.deletedItems.length === 0" class="empty-hint">回收站是空的</p>
+    </ul>
+    <button
+      v-if="session.deletedItems.length"
+      class="submit danger-ghost"
+      @click="session.emptyTrash()"
+    >
+      清空回收站
+    </button>
+    <p class="tip">删除的记录会先进入回收站；服务端墓碑 30 天后自动清理。</p>
+  </Modal>
+
   <Modal v-if="showOrgSettings" title="组织设置" @close="showOrgSettings = false">
     <label class="field-label">组织名称</label>
     <input v-model="renameInput" class="field" :disabled="!canManage" />
@@ -635,6 +727,11 @@ async function logout() {
     <p class="tip">退出只删除本机身份文件，笔记仍加密保存在本地数据库。</p>
     <p v-if="modalError" class="error">{{ modalError }}</p>
   </Modal>
+
+  <div v-if="session.undoTarget" class="undo-bar">
+    <span>已移入回收站</span>
+    <button @click="session.undoDelete()">撤销</button>
+  </div>
 
   <div v-if="toast" class="toast">{{ toast }}</div>
 </template>
@@ -895,6 +992,103 @@ h2 {
   background: var(--accent-soft);
   color: var(--accent);
   font-size: 13px;
+}
+
+.tag-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0 14px 8px;
+}
+
+.tag-chip {
+  font-size: 11px;
+  color: var(--text-soft);
+  background: var(--bg-soft);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+
+.tag-chip.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.tag-count {
+  margin-left: 4px;
+  color: var(--text-faint);
+  font-size: 10px;
+}
+
+.item-tags {
+  display: flex;
+  gap: 4px;
+  margin-top: 3px;
+  flex-wrap: wrap;
+}
+
+.item-tag {
+  font-size: 10px;
+  color: var(--text-faint);
+}
+
+.reminder-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 8px;
+  border-radius: 8px;
+}
+
+.reminder-row:hover {
+  background: var(--bg-soft);
+}
+
+.reminder-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.reminder-text {
+  display: block;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reminder-actions {
+  display: flex;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.undo-bar {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: var(--text);
+  color: var(--bg);
+  padding: 9px 14px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  box-shadow: var(--shadow);
+  z-index: 100;
+}
+
+.undo-bar button {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+@media (prefers-color-scheme: dark) {
+  .undo-bar button {
+    color: #a5b4fc;
+  }
 }
 
 .search-row {

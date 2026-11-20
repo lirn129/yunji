@@ -2,6 +2,19 @@ import { isPermissionGranted, requestPermission, sendNotification } from '@tauri
 import type { TodoView } from './types'
 
 const NOTIFIED_KEY = 'knot.notified'
+const LOG_KEY = 'knot.reminderLog'
+
+export interface ReminderLogEntry {
+  id: string
+  itemId: string
+  entryId: string
+  orgId: string
+  orgName: string
+  itemTitle: string
+  text: string
+  due: string
+  firedAt: string
+}
 
 function loadNotified(): Set<string> {
   try {
@@ -13,9 +26,41 @@ function loadNotified(): Set<string> {
 }
 
 function saveNotified(set: Set<string>) {
-  // 只保留最近 500 条，避免无限增长
   const list = Array.from(set).slice(-500)
   localStorage.setItem(NOTIFIED_KEY, JSON.stringify(list))
+}
+
+function notifiedKey(todo: TodoView): string {
+  return `${todo.itemId}:${todo.entry.id}:${todo.entry.due}`
+}
+
+export function forgetNotified(itemId: string, entryId: string, due: string) {
+  const set = loadNotified()
+  set.delete(`${itemId}:${entryId}:${due}`)
+  saveNotified(set)
+}
+
+export function loadReminderLog(): ReminderLogEntry[] {
+  try {
+    const raw = localStorage.getItem(LOG_KEY)
+    return raw ? (JSON.parse(raw) as ReminderLogEntry[]) : []
+  } catch {
+    return []
+  }
+}
+
+export function appendReminderLog(entries: ReminderLogEntry[]) {
+  if (entries.length === 0) return
+  const log = [...entries, ...loadReminderLog()].slice(0, 200)
+  localStorage.setItem(LOG_KEY, JSON.stringify(log))
+}
+
+export function saveReminderLog(entries: ReminderLogEntry[]) {
+  localStorage.setItem(LOG_KEY, JSON.stringify(entries.slice(0, 200)))
+}
+
+export function clearReminderLog() {
+  localStorage.removeItem(LOG_KEY)
 }
 
 let permission: boolean | null = null
@@ -32,20 +77,33 @@ export async function ensureNotificationPermission(): Promise<boolean> {
 }
 
 /**
- * 找出刚到期且未提醒过的待办，发系统通知。
- * 返回本次提醒的条目，供 UI 弹提示。
+ * 找出刚到期且未提醒过的待办：发系统通知 + 写入提醒中心日志。
  */
-export async function fireDueReminders(todos: TodoView[]): Promise<TodoView[]> {
+export async function fireDueReminders(todos: TodoView[]): Promise<ReminderLogEntry[]> {
   const now = Date.now()
   const notified = loadNotified()
   const due = todos.filter((t) => !t.entry.done && t.dueTs !== null && t.dueTs <= now)
 
-  const fresh = due.filter((t) => !notified.has(`${t.itemId}:${t.entry.id}:${t.entry.due}`))
+  const fresh = due.filter((t) => !notified.has(notifiedKey(t)))
   if (fresh.length === 0) return []
 
   const allowed = await ensureNotificationPermission()
+  const logged: ReminderLogEntry[] = []
+
   for (const todo of fresh) {
-    notified.add(`${todo.itemId}:${todo.entry.id}:${todo.entry.due}`)
+    notified.add(notifiedKey(todo))
+    logged.push({
+      id: crypto.randomUUID(),
+      itemId: todo.itemId,
+      entryId: todo.entry.id,
+      orgId: todo.orgId,
+      orgName: todo.orgName,
+      itemTitle: todo.itemTitle,
+      text: todo.entry.text,
+      due: todo.entry.due ?? '',
+      firedAt: new Date().toISOString(),
+    })
+
     if (!allowed) continue
     try {
       sendNotification({
@@ -56,8 +114,10 @@ export async function fireDueReminders(todos: TodoView[]): Promise<TodoView[]> {
       // 开发模式下未打包的 macOS 应用可能没有通知权限，忽略
     }
   }
+
   saveNotified(notified)
-  return fresh
+  appendReminderLog(logged)
+  return logged
 }
 
 export function resetReminderMemory() {
