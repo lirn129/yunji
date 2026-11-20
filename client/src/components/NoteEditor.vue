@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { open, save } from '@tauri-apps/plugin-dialog'
 import { openUrl } from '@tauri-apps/plugin-opener'
@@ -39,7 +39,19 @@ const saved = ref(true)
 const confirming = ref(false)
 const attaching = ref(false)
 const attachmentError = ref('')
-const mode = ref<'edit' | 'preview'>('edit')
+// 默认渲染 Markdown；空白笔记才直接进源码，避免空白页无从下手
+const mode = ref<'edit' | 'preview'>(draft.body.trim() ? 'preview' : 'edit')
+const bodyEl = ref<HTMLTextAreaElement | null>(null)
+
+async function showSource() {
+  mode.value = 'edit'
+  await nextTick()
+  bodyEl.value?.focus()
+}
+
+function showPreview() {
+  mode.value = 'preview'
+}
 const tagInput = ref('')
 const thumbs = reactive<Record<string, string>>({})
 const zoom = ref<{ attachment: Attachment; url: string } | null>(null)
@@ -261,10 +273,15 @@ onBeforeUnmount(() => {
       <span class="state">{{ saved ? '已保存' : '编辑中…' }}</span>
       <span v-if="item.dirty" class="dirty">待同步</span>
 
-      <div class="mode-switch">
-        <button :class="{ active: mode === 'edit' }" @click="mode = 'edit'">编辑</button>
-        <button :class="{ active: mode === 'preview' }" @click="mode = 'preview'">预览</button>
-      </div>
+      <button
+        v-if="mode === 'preview'"
+        class="source-link"
+        title="查看/编辑 Markdown 源码"
+        @click="showSource"
+      >
+        &lt;/&gt; 源码
+      </button>
+      <button v-else class="source-link active" @click="showPreview">预览</button>
 
       <button class="pin-toggle" :class="{ on: draft.pinned }" @click="togglePin">
         {{ draft.pinned ? '📌 已置顶' : '📌 置顶' }}
@@ -319,6 +336,7 @@ onBeforeUnmount(() => {
 
     <textarea
       v-if="mode === 'edit'"
+      ref="bodyEl"
       v-model="draft.body"
       class="body"
       placeholder="开始写点什么…支持 Markdown，可切到「预览」查看效果"
@@ -415,25 +433,23 @@ onBeforeUnmount(() => {
   color: var(--text-faint);
 }
 
-.mode-switch {
-  display: flex;
-  gap: 2px;
-  background: var(--bg-soft);
-  border-radius: 7px;
-  padding: 2px;
+.source-link {
+  font-size: 11px;
+  color: var(--text-faint);
+  padding: 4px 7px;
+  border-radius: 6px;
+  opacity: 0.75;
 }
 
-.mode-switch button {
-  font-size: 12px;
-  padding: 3px 9px;
-  border-radius: 5px;
+.source-link:hover {
+  opacity: 1;
+  background: var(--bg-hover);
   color: var(--text-soft);
 }
 
-.mode-switch button.active {
-  background: var(--bg-panel);
-  color: var(--text);
-  box-shadow: var(--shadow);
+.source-link.active {
+  color: var(--accent);
+  opacity: 1;
 }
 
 .meta-btn {
