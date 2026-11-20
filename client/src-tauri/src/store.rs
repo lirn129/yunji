@@ -1,0 +1,187 @@
+use rusqlite::{Connection, params, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrgRow {
+    pub org_id: String,
+    pub name: String,
+    pub role: String,
+    pub omk: String,
+    pub key_version: i64,
+    pub cursor: i64,
+    pub joined_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ItemRow {
+    pub item_id: String,
+    pub org_id: String,
+    pub item_type: String,
+    pub payload: String,
+    pub rev: i64,
+    pub dirty: bool,
+    pub deleted: bool,
+    pub updated_at: String,
+}
+
+pub fn open(path: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open(path)?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS meta(
+            k TEXT PRIMARY KEY,
+            v TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS orgs(
+            org_id      TEXT PRIMARY KEY,
+            name        TEXT NOT NULL,
+            role        TEXT NOT NULL,
+            omk         TEXT NOT NULL,
+            key_version INTEGER NOT NULL DEFAULT 1,
+            cursor      INTEGER NOT NULL DEFAULT 0,
+            joined_at   TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS items(
+            item_id    TEXT PRIMARY KEY,
+            org_id     TEXT NOT NULL,
+            item_type  TEXT NOT NULL,
+            payload    TEXT NOT NULL,
+            rev        INTEGER NOT NULL DEFAULT 0,
+            dirty      INTEGER NOT NULL DEFAULT 1,
+            deleted    INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS ix_items_org ON items(org_id, updated_at DESC);
+        "#,
+    )?;
+    Ok(conn)
+}
+
+pub fn list_orgs(conn: &Connection) -> rusqlite::Result<Vec<OrgRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT org_id, name, role, omk, key_version, cursor, joined_at FROM orgs ORDER BY joined_at",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(OrgRow {
+            org_id: r.get(0)?,
+            name: r.get(1)?,
+            role: r.get(2)?,
+            omk: r.get(3)?,
+            key_version: r.get(4)?,
+            cursor: r.get(5)?,
+            joined_at: r.get(6)?,
+        })
+    })?;
+    rows.collect()
+}
+
+pub fn upsert_org(conn: &Connection, org: &OrgRow) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO orgs(org_id, name, role, omk, key_version, cursor, joined_at)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(org_id) DO UPDATE SET
+            name = excluded.name,
+            role = excluded.role,
+            omk  = excluded.omk,
+            key_version = excluded.key_version",
+        params![org.org_id, org.name, org.role, org.omk, org.key_version, org.cursor, org.joined_at],
+    )?;
+    Ok(())
+}
+
+pub fn remove_org(conn: &Connection, org_id: &str) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM items WHERE org_id = ?1", params![org_id])?;
+    conn.execute("DELETE FROM orgs WHERE org_id = ?1", params![org_id])?;
+    Ok(())
+}
+
+pub fn set_cursor(conn: &Connection, org_id: &str, cursor: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE orgs SET cursor = MAX(cursor, ?2) WHERE org_id = ?1",
+        params![org_id, cursor],
+    )?;
+    Ok(())
+}
+
+pub fn list_items(conn: &Connection, org_id: &str) -> rusqlite::Result<Vec<ItemRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT item_id, org_id, item_type, payload, rev, dirty, deleted, updated_at
+         FROM items WHERE org_id = ?1 AND deleted = 0
+         ORDER BY updated_at DESC",
+    )?;
+    let rows = stmt.query_map(params![org_id], map_item)?;
+    rows.collect()
+}
+
+pub fn list_dirty(conn: &Connection, org_id: &str) -> rusqlite::Result<Vec<ItemRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT item_id, org_id, item_type, payload, rev, dirty, deleted, updated_at
+         FROM items WHERE org_id = ?1 AND dirty = 1",
+    )?;
+    let rows = stmt.query_map(params![org_id], map_item)?;
+    rows.collect()
+}
+
+pub fn get_item(conn: &Connection, item_id: &str) -> rusqlite::Result<Option<ItemRow>> {
+    conn.query_row(
+        "SELECT item_id, org_id, item_type, payload, rev, dirty, deleted, updated_at
+         FROM items WHERE item_id = ?1",
+        params![item_id],
+        map_item,
+    )
+    .optional()
+}
+
+pub fn save_item(conn: &Connection, item: &ItemRow) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO items(item_id, org_id, item_type, payload, rev, dirty, deleted, updated_at)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(item_id) DO UPDATE SET
+            item_type = excluded.item_type,
+            payload   = excluded.payload,
+            rev       = excluded.rev,
+            dirty     = excluded.dirty,
+            deleted   = excluded.deleted,
+            updated_at = excluded.updated_at",
+        params![
+            item.item_id,
+            item.org_id,
+            item.item_type,
+            item.payload,
+            item.rev,
+            item.dirty as i32,
+            item.deleted as i32,
+            item.updated_at
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn mark_synced(conn: &Connection, item_id: &str, rev: i64, updated_at: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE items SET rev = ?2, dirty = 0, updated_at = ?3 WHERE item_id = ?1",
+        params![item_id, rev, updated_at],
+    )?;
+    Ok(())
+}
+
+pub fn delete_local(conn: &Connection, item_id: &str) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM items WHERE item_id = ?1", params![item_id])?;
+    Ok(())
+}
+
+fn map_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<ItemRow> {
+    Ok(ItemRow {
+        item_id: r.get(0)?,
+        org_id: r.get(1)?,
+        item_type: r.get(2)?,
+        payload: r.get(3)?,
+        rev: r.get(4)?,
+        dirty: r.get::<_, i32>(5)? != 0,
+        deleted: r.get::<_, i32>(6)? != 0,
+        updated_at: r.get(7)?,
+    })
+}

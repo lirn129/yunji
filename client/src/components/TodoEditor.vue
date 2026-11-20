@@ -1,0 +1,220 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, reactive, ref } from 'vue'
+import type { ItemRow, TodoPayload } from '../lib/types'
+import { useSession } from '../stores/session'
+
+const props = defineProps<{ item: ItemRow }>()
+const session = useSession()
+
+function parse(payload: string): TodoPayload {
+  try {
+    const parsed = JSON.parse(payload) as TodoPayload
+    return { title: parsed.title ?? '', items: parsed.items ?? [] }
+  } catch {
+    return { title: '', items: [] }
+  }
+}
+
+const draft = reactive<TodoPayload>(parse(props.item.payload))
+const saved = ref(true)
+const confirming = ref(false)
+let timer: number | undefined
+
+const remaining = computed(() => draft.items.filter((i) => !i.done).length)
+
+function scheduleSave() {
+  saved.value = false
+  window.clearTimeout(timer)
+  timer = window.setTimeout(flush, 400)
+}
+
+async function flush() {
+  const item: ItemRow = {
+    ...props.item,
+    payload: JSON.stringify(draft),
+    dirty: true,
+    updated_at: new Date().toISOString(),
+  }
+  await session.saveItem(item)
+  saved.value = true
+}
+
+function addItem() {
+  draft.items.push({ id: crypto.randomUUID(), text: '', done: false, due: null })
+  scheduleSave()
+}
+
+function removeItem(id: string) {
+  draft.items = draft.items.filter((i) => i.id !== id)
+  scheduleSave()
+}
+
+function toggle(entry: { done: boolean }) {
+  entry.done = !entry.done
+  scheduleSave()
+}
+
+async function remove() {
+  if (!confirming.value) {
+    confirming.value = true
+    window.setTimeout(() => (confirming.value = false), 3000)
+    return
+  }
+  window.clearTimeout(timer)
+  await session.deleteItem(props.item.item_id)
+}
+
+onBeforeUnmount(() => {
+  window.clearTimeout(timer)
+  if (!saved.value) void flush()
+})
+</script>
+
+<template>
+  <div class="editor-shell">
+    <header class="bar">
+      <span class="kind">待办</span>
+      <span class="state">{{ saved ? '已保存' : '编辑中…' }}</span>
+      <span class="count">剩余 {{ remaining }} / {{ draft.items.length }}</span>
+      <button class="danger" @click="remove">{{ confirming ? '确认删除？' : '删除' }}</button>
+    </header>
+
+    <input v-model="draft.title" class="title" placeholder="待办清单标题" @input="scheduleSave" />
+
+    <div class="todos">
+      <div v-for="entry in draft.items" :key="entry.id" class="todo" :class="{ done: entry.done }">
+        <input type="checkbox" :checked="entry.done" @change="toggle(entry)" />
+        <input v-model="entry.text" class="todo-text" placeholder="要做的事…" @input="scheduleSave" />
+        <input v-model="entry.due" type="date" class="due" @change="scheduleSave" />
+        <button class="remove" @click="removeItem(entry.id)">✕</button>
+      </div>
+      <button class="add" @click="addItem">＋ 添加一项</button>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.editor-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 18px 26px 22px;
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.kind {
+  font-size: 11px;
+  letter-spacing: 1px;
+  color: var(--ok);
+  background: var(--bg-soft);
+  padding: 3px 8px;
+  border-radius: 999px;
+}
+
+.state,
+.count {
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.danger {
+  margin-left: auto;
+  color: var(--danger);
+  font-size: 12px;
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+
+.danger:hover {
+  background: var(--bg-hover);
+}
+
+.title {
+  border: none;
+  background: transparent;
+  outline: none;
+  font-size: 24px;
+  font-weight: 650;
+  padding: 4px 0 14px;
+}
+
+.todos {
+  flex: 1;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.todo {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 6px;
+  border-radius: 8px;
+}
+
+.todo:hover {
+  background: var(--bg-soft);
+}
+
+.todo input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+}
+
+.todo-text {
+  flex: 1;
+  border: none;
+  background: transparent;
+  outline: none;
+  padding: 4px 0;
+}
+
+.done .todo-text {
+  text-decoration: line-through;
+  color: var(--text-faint);
+}
+
+.due {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 12px;
+  border-radius: 6px;
+  padding: 3px 6px;
+}
+
+.due:hover {
+  border-color: var(--border);
+}
+
+.remove {
+  color: var(--text-faint);
+  opacity: 0;
+  padding: 2px 6px;
+}
+
+.todo:hover .remove {
+  opacity: 1;
+}
+
+.add {
+  align-self: flex-start;
+  color: var(--accent);
+  padding: 8px 6px;
+  margin-top: 6px;
+  border-radius: 8px;
+}
+
+.add:hover {
+  background: var(--accent-soft);
+}
+</style>

@@ -1,0 +1,188 @@
+# HTTP API 规范（v1）
+
+- Base URL：`https://<host>/v1`
+- 内容类型：`application/json; charset=utf-8`（附件走 `application/octet-stream`）
+- 鉴权：除 `/v1/auth/*`、`/healthz` 外均需 `Authorization: Bearer <jwt>`
+- 时间：ISO-8601 UTC；ID：UUIDv7（16 字节，接口用标准 UUID 字符串）
+- 二进制字段统一 Base64（便于跨语言与 SQLite/PG 兼容）
+- 错误统一体：
+
+```json
+{ "error": { "code": "conflict", "message": "rev mismatch", "details": { "currentRev": 42 } } }
+```
+
+| code | HTTP | 含义 |
+|---|---|---|
+| `invalid_request` | 400 | 参数校验失败 |
+| `unauthorized` | 401 | 令牌缺失/过期 |
+| `forbidden` | 403 | 非组织成员或角色不足 |
+| `not_found` | 404 | 资源不存在 |
+| `conflict` | 409 | rev 冲突 / 邀请已用尽 |
+| `rate_limited` | 429 | 限流 |
+
+## 1. 身份与鉴权
+
+### POST /auth/challenge
+
+```json
+{ "accountId": "base58(pubkey)" }
+```
+→ `201 { "challengeId": "uuid", "nonce": "base64(32B)", "expiresAt": "..." }`
+
+首次登录时若账号不存在，服务端**自动创建**（displayName 可空）。
+
+### POST /auth/verify
+
+```json
+{ "challengeId": "uuid", "deviceId": "uuid", "deviceName": "MacBook",
+  "platform": "macos", "signature": "base64(64B)", "publicKey": "base64(32B)" }
+```
+签名原文：`"knot-auth-v1\n" + challengeId + "\n" + base64(nonce)`
+
+→ `200 { "accessToken": "...", "refreshToken": "...", "expiresIn": 86400,
+        "account": { "id": "...", "displayName": null } }`
+
+### POST /auth/refresh
+`{ "refreshToken": "..." }` → 同上（轮换 refreshToken）
+
+### POST /auth/logout
+`{ "refreshToken": "..." }` → `204`
+
+### GET /me
+→ `{ "id", "displayName", "createdAt", "devices": [...] }`
+
+### PATCH /me
+`{ "displayName": "狸猫" }` → `200`
+
+### DELETE /me/devices/{deviceId}
+撤销设备（其 refreshToken 全部失效）→ `204`
+
+## 2. 组织
+
+### POST /orgs
+```json
+{ "name": "家庭", "omkProof": "base64(32B)" }   // omkProof = HMAC-SHA256(OMK, "knot-org-name") 仅用于校验串完整性
+```
+→ `201 { "id", "name", "role": "owner", "memberCount": 1, "createdAt" }`
+> 组织名明文（非敏感），便于邀请前展示；如需隐藏可改用 `nameEnc`（M6）。
+
+### GET /orgs
+→ `[{ id, name, role, memberCount, keyVersion, createdAt, lastActivityAt }]`
+
+### GET /orgs/{orgId}
+→ `{ id, name, role, keyVersion, members: [{ accountId, displayName, role, joinedAt, deviceCount }] }`
+
+### PATCH /orgs/{orgId}      （owner/admin）
+`{ "name": "..." }` → `200`
+
+### DELETE /orgs/{orgId}     （owner）
+→ `204`（软删，30 天后清理）
+
+### DELETE /orgs/{orgId}/members/{accountId}   （owner/admin）
+→ `204`。注意：不轮换 OMK 时被移除者仍能解历史数据，响应头 `X-Recommend-Key-Rotation: true`
+
+## 3. 邀请
+
+### POST /orgs/{orgId}/invites        （owner/admin）
+```json
+{ "inviteId": "uuid（客户端生成，需嵌入密文）",
+  "secretHash": "base64(32B SHA-256)",
+  "expiresInHours": 72, "maxUses": 1, "label": "给老婆" }
+```
+→ `201 { inviteId, label, maxUses, uses, expiresAt, revoked }`
+
+> 流程：客户端本地生成 `secret(16B)` 与 `blob`（内含 OMK）→ 只把 `secretHash/inviteId/策略` 上传 → 展示给用户的完整串 `kni1.<orgB58>.<secretB58>.<blobB58>` 由客户端拼装。服务端永远拿不到 secret 明文，更拿不到 OMK。
+
+### GET /orgs/{orgId}/invites
+→ `[{ inviteId, label, expiresAt, maxUses, uses, revoked, createdAt }]`
+
+### DELETE /orgs/{orgId}/invites/{inviteId}
+→ `204`
+
+### POST /orgs/{orgId}/join
+```json
+{ "secret": "base58(16B)", "deviceId": "uuid", "deviceName": "...", "platform": "android" }
+```
+→ `201 { "orgId", "name", "role": "member", "keyVersion": 1 }`
+错误：`conflict/invite_exhausted`、`not_found/invite_expired`
+
+## 4. 条目（密文）
+
+### GET /orgs/{orgId}/changes?cursor=0&limit=200
+→
+```json
+{ "items": [ { "itemId": "...", "rev": 43, "type": "note",
+               "deleted": false, "updatedAt": "...", "deviceId": "...",
+               "wrappedKey": "base64", "nonce": "base64", "ciphertext": "base64",
+               "size": 512, "keyVersion": 1 } ],
+  "nextCursor": 43, "hasMore": false }
+```
+`cursor` 为上次最大 rev；服务端按 rev 升序返回。
+
+### PUT /orgs/{orgId}/items/{itemId}
+头：`If-Match: <rev>`（新建用 `0`），`Idempotency-Key: <uuid>`
+```json
+{ "type": "note", "deleted": false, "wrappedKey": "base64",
+  "nonce": "base64", "ciphertext": "base64", "keyVersion": 1 }
+```
+→ `200 { "itemId", "rev": 44, "updatedAt" }`
+→ `409 { "error": { "code": "conflict", "details": { "currentRev": 41, "item": {...} } } }`
+
+### GET /orgs/{orgId}/items/{itemId}
+→ 单条（含当前 rev，用于冲突合并）
+
+### DELETE /orgs/{orgId}/items/{itemId}
+头 `If-Match` → 写 tombstone，`200 { "rev" }`
+
+### POST /orgs/{orgId}/items/batch
+`{ "ops": [ { "itemId", "ifMatch", "type", "deleted", "wrappedKey", "nonce", "ciphertext", "keyVersion" } ] }`
+→ `{ "results": [ { "itemId", "ok": true, "rev": 45 } | { "itemId", "ok": false, "conflict": {...} } ] }`
+
+## 5. 附件
+
+### POST /orgs/{orgId}/blobs
+头：`X-Blob-Id: uuid`、`Idempotency-Key`
+Body：密文二进制（客户端 AES-256-GCM(`subkey("blob")`)，服务端不解析）
+→ `201 { "blobId", "size", "sha256": "base64" }`
+
+### GET /orgs/{orgId}/blobs/{blobId}
+→ 二进制；`ETag` 为 sha256
+
+### DELETE /orgs/{orgId}/blobs/{blobId}
+→ `204`（条目删除 30 天后由清理任务调用）
+
+## 6. 账号密钥环（换设备恢复组织）
+
+### GET /me/keyring
+→ `[{ "orgId": "...", "wrapped": "base64", "updatedAt": "..." }]`
+
+### PUT /me/keyring/{orgId}
+```json
+{ "wrapped": "base64(eph_pk32 || nonce12 || ct)" }
+```
+→ `201 { orgId, updatedAt }`；非组织成员 → 403
+
+> `wrapped` 是客户端用**自己身份公钥**做的 X25519 密封盒，服务端不解析。
+
+## 7. 实时
+
+### GET /v1/events?orgId=...&since=<rev>
+Server-Sent Events，事件：
+```
+event: change
+data: {"orgId":"...","rev":46,"itemId":"...","deleted":false,"deviceId":"..."}
+```
+MVP 用 SSE（比 SignalR 依赖少，移动端省电）；断线重连后走 `/changes?cursor=` 补齐。
+
+### GET /healthz
+→ `{ "status": "ok", "db": "postgres", "version": "0.1.0" }`
+
+## 8. 限流与配额（默认值，可配置）
+
+| 端点 | 限制 |
+|---|---|
+| `/auth/challenge` | 10 次/分钟/IP |
+| `/auth/verify` | 20 次/分钟/IP |
+| 写入 | 120 次/分钟/账号 |
+| 单条密文 | ≤ 1 MiB |
+| 单附件 | ≤ 100 MiB |

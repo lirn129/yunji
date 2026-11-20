@@ -1,0 +1,208 @@
+import { invoke } from '@tauri-apps/api/core'
+
+const SERVER_KEY = 'knot.server'
+const TOKEN_KEY = 'knot.token'
+const REFRESH_KEY = 'knot.refresh'
+const DEVICE_KEY = 'knot.device'
+
+export const DEFAULT_SERVER = 'http://127.0.0.1:5099'
+
+export class ApiError extends Error {
+  status: number
+  code: string
+
+  constructor(status: number, code: string, message: string) {
+    super(message)
+    this.status = status
+    this.code = code
+  }
+}
+
+export function serverUrl(): string {
+  return (localStorage.getItem(SERVER_KEY) || DEFAULT_SERVER).replace(/\/+$/, '')
+}
+
+export function setServerUrl(url: string) {
+  localStorage.setItem(SERVER_KEY, url.trim().replace(/\/+$/, ''))
+  accessToken = null
+  refreshToken = null
+  localStorage.removeItem(TOKEN_KEY)
+  localStorage.removeItem(REFRESH_KEY)
+}
+
+export function deviceId(): string {
+  let id = localStorage.getItem(DEVICE_KEY)
+  if (!id) {
+    id = crypto.randomUUID()
+    localStorage.setItem(DEVICE_KEY, id)
+  }
+  return id
+}
+
+export function platform(): string {
+  const ua = navigator.userAgent.toLowerCase()
+  if (ua.includes('android')) return 'android'
+  if (ua.includes('iphone') || ua.includes('ipad')) return 'ios'
+  if (ua.includes('mac')) return 'macos'
+  if (ua.includes('win')) return 'windows'
+  return 'linux'
+}
+
+let accessToken: string | null = localStorage.getItem(TOKEN_KEY)
+let refreshToken: string | null = localStorage.getItem(REFRESH_KEY)
+
+function setTokens(access: string, refresh: string) {
+  accessToken = access
+  refreshToken = refresh
+  localStorage.setItem(TOKEN_KEY, access)
+  localStorage.setItem(REFRESH_KEY, refresh)
+}
+
+export function clearTokens() {
+  accessToken = null
+  refreshToken = null
+  localStorage.removeItem(TOKEN_KEY)
+  localStorage.removeItem(REFRESH_KEY)
+}
+
+interface RequestOptions {
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+  body?: unknown
+  headers?: Record<string, string>
+  auth?: boolean
+  retryOn401?: boolean
+}
+
+export interface ApiResponse<T> {
+  status: number
+  data: T
+}
+
+export async function request<T = unknown>(path: string, options: RequestOptions = {}): Promise<ApiResponse<T>> {
+  const { method = 'GET', body, headers = {}, auth = true, retryOn401 = true } = options
+  const finalHeaders: Record<string, string> = { ...headers }
+  if (body !== undefined) finalHeaders['Content-Type'] = 'application/json'
+  if (auth && accessToken) finalHeaders.Authorization = `Bearer ${accessToken}`
+
+  const response = await invoke<{ status: number; body: string }>('http_request', {
+    method,
+    url: serverUrl() + path,
+    body: body === undefined ? null : JSON.stringify(body),
+    headers: finalHeaders,
+  })
+
+  if (response.status === 401 && auth && retryOn401) {
+    const refreshed = await tryRefresh()
+    if (refreshed) return request<T>(path, { ...options, retryOn401: false })
+  }
+
+  const text = response.body
+  const data = text ? JSON.parse(text) : null
+
+  if (response.status >= 400) {
+    const error = (data as { error?: { code?: string; message?: string } })?.error
+    throw new ApiError(response.status, error?.code ?? 'http_error', error?.message ?? `HTTP ${response.status}`)
+  }
+  return { status: response.status, data: data as T }
+}
+
+async function tryRefresh(): Promise<boolean> {
+  if (!refreshToken) return false
+  try {
+    const res = await invoke<{ status: number; body: string }>('http_request', {
+      method: 'POST',
+      url: serverUrl() + '/v1/auth/refresh',
+      body: JSON.stringify({ refreshToken }),
+      headers: { 'Content-Type': 'application/json' },
+    })
+    if (res.status >= 400) return false
+    const data = JSON.parse(res.body) as { accessToken: string; refreshToken: string }
+    setTokens(data.accessToken, data.refreshToken)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export interface SessionResult {
+  accessToken: string
+  refreshToken: string
+  expiresIn: number
+  account: { id: string; displayName: string | null }
+}
+
+/** 挑战-签名登录。signature 由 Rust 侧生成，私钥不进入 JS。 */
+export async function login(
+  accountId: string,
+  sign: (challengeId: string, nonce: string) => Promise<string>,
+  publicKey: string,
+  deviceName: string,
+): Promise<SessionResult> {
+  const challenge = await request<{ challengeId: string; nonce: string }>('/v1/auth/challenge', {
+    method: 'POST',
+    body: { accountId },
+    auth: false,
+  })
+  const signature = await sign(challenge.data.challengeId, challenge.data.nonce)
+  const verified = await request<SessionResult>('/v1/auth/verify', {
+    method: 'POST',
+    auth: false,
+    body: {
+      challengeId: challenge.data.challengeId,
+      signature,
+      deviceId: deviceId(),
+      deviceName,
+      platform: platform(),
+      publicKey,
+    },
+  })
+  setTokens(verified.data.accessToken, verified.data.refreshToken)
+  return verified.data
+}
+
+export const api = {
+  me: () => request<{ id: string; displayName: string | null; devices: Array<Record<string, unknown>> }>('/v1/me'),
+  rename: (displayName: string) => request('/v1/me', { method: 'PATCH', body: { displayName } }),
+  listOrgs: () =>
+    request<Array<{ id: string; name: string; role: string; keyVersion: number; memberCount: number }>>('/v1/orgs'),
+  createOrg: (name: string) =>
+    request<{ id: string; name: string; role: string; keyVersion: number }>('/v1/orgs', { method: 'POST', body: { name } }),
+  orgDetail: (orgId: string) => request<import('./types').OrgDetail>(`/v1/orgs/${orgId}`),
+  createInvite: (orgId: string, payload: { inviteId: string; secretHash: string; expiresInHours: number; maxUses: number; label?: string }) =>
+    request(`/v1/orgs/${orgId}/invites`, { method: 'POST', body: payload }),
+  listInvites: (orgId: string) =>
+    request<Array<{ inviteId: string; label: string | null; maxUses: number; uses: number; expiresAt: string; revoked: boolean }>>(
+      `/v1/orgs/${orgId}/invites`,
+    ),
+  join: (orgId: string, secret: string) =>
+    request<{ orgId: string; name: string; role: string; keyVersion: number }>(`/v1/orgs/${orgId}/join`, {
+      method: 'POST',
+      body: { secret },
+    }),
+  changes: (orgId: string, cursor: number, limit = 200) =>
+    request<{ items: import('./types').RemoteItem[]; nextCursor: number; hasMore: boolean }>(
+      `/v1/orgs/${orgId}/changes?cursor=${cursor}&limit=${limit}`,
+    ),
+  putItem: (orgId: string, itemId: string, rev: number, body: unknown, idempotencyKey: string) =>
+    request<{ itemId: string; rev: number; updatedAt: string }>(`/v1/orgs/${orgId}/items/${itemId}`, {
+      method: 'PUT',
+      body,
+      headers: { 'If-Match': String(rev), 'Idempotency-Key': idempotencyKey },
+    }),
+  deleteItem: (orgId: string, itemId: string, rev: number) =>
+    request<{ itemId: string; rev: number; updatedAt: string }>(`/v1/orgs/${orgId}/items/${itemId}`, {
+      method: 'DELETE',
+      headers: { 'If-Match': String(rev) },
+    }),
+  getItem: (orgId: string, itemId: string) =>
+    request<import('./types').RemoteItem>(`/v1/orgs/${orgId}/items/${itemId}`),
+  keyring: () => request<Array<{ orgId: string; wrapped: string; updatedAt: string }>>('/v1/me/keyring'),
+  putKeyring: (orgId: string, wrapped: string) =>
+    request(`/v1/me/keyring/${orgId}`, { method: 'PUT', body: { wrapped } }),
+}
+
+export function errorMessage(error: unknown): string {
+  if (error instanceof ApiError) return `${error.message}（${error.status}）`
+  if (error instanceof Error) return error.message
+  return String(error)
+}

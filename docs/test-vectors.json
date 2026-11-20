@@ -1,0 +1,15 @@
+{
+  "seedHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "identity": "knot12wkH4kHMn2WPndf8CxmsoFkX93ouZMJUwTBFSZpDCeNeHaWSau",
+  "accountId": "AbSkhAeQkdQpziiGmohsMPeGzhJJFf8mhDsPwFKPMbgQ",
+  "signPublicKey": "jowMmXf5ZvTTrBPjlzu62P\u002B7nv97o9RZf4GEQ0PRP/U=",
+  "encPublicKey": "ZcMZF7riMIvSxCjRjwiTpYoD0YG8FBl7HVz1G3I9KQs=",
+  "vaultKey": "xgh3oRlANKpeZU\u002BkV2B6JaU9RIIvYUtcZAORENOtljY=",
+  "challengeId": "3f2a9c1e5b7d4a8e9c0b1d2e3f4a5b6c",
+  "nonce": "oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8=",
+  "authMessage": "knot-auth-v1\n3f2a9c1e5b7d4a8e9c0b1d2e3f4a5b6c\noKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8=",
+  "authSignature": "OC7yHkhD86R\u002BuddGQROFZLq5aEXfDcETAKZu3lmQSoUzzNi9dkOA1F/zthWIAK4IxVNdwWeot2iN\u002Bg7rG6pKDw==",
+  "inviteSecretHex": "101112131415161718191a1b1c1d1e1f",
+  "inviteSecretB58": "2z57mqVKV81ov6EoKXKtP8",
+  "secretHash": "/C4scwcr\u002BivaA/\u002BTB0ct69PMgQUCioqeI141uo0uN/Q="
+}

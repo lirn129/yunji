@@ -1,0 +1,106 @@
+# Knot 结记
+
+跨端、多用户、端到端加密的**记事 + 待办**平台。
+
+- 没有注册、没有邮箱、没有密码：一串 `knot1...` 身份串既是账号也是恢复码
+- 组织内多人协作，邀请串直通入组，无需对方在线
+- 笔记/待办在客户端加密，服务端只见密文
+- 离线优先，多设备增量同步，冲突保留副本
+- 一套 Tauri 2 + Vue 3 代码覆盖 macOS / Windows / Linux / Android / iOS
+- 服务端 .NET 10 + PostgreSQL（可选 SQLite 单机档）
+
+## 仓库结构
+
+```
+docs/            架构、密码学、API、数据模型、构建说明
+server/
+  src/Knot.Core/ 领域实体 + 身份/签名原语（BouncyCastle）
+  src/Knot.Data/ EF Core（Npgsql / Sqlite，含迁移）
+  src/Knot.Api/  Minimal API + JWT + SSE + 限流
+  tests/         xUnit：密码学、鉴权、组织、同步、冲突、密钥环（28 项）
+  tools/         测试向量生成器、冒烟 CLI
+client/
+  src/           Vue 3 + TS + Pinia 界面与同步引擎
+  src-tauri/     Rust 核心：Ed25519/X25519/HKDF/AES-GCM、SQLite、HTTP
+infra/           systemd / nginx / 部署与备份脚本
+.github/         三平台 + Android CI
+```
+
+## 快速开始
+
+### 1. 服务端（本机 SQLite）
+
+```bash
+cd server/src/Knot.Api
+dotnet run                     # 默认 sqlite，监听 5099
+```
+
+### 2. 服务端（PostgreSQL）
+
+```bash
+export ASPNETCORE_ENVIRONMENT=Development   # 读取 appsettings.Development.json
+dotnet run -- --init-db          # 建库 + 迁移，只需一次
+dotnet run
+```
+
+连接串与 JWT 密钥通过环境变量覆盖，例如：
+
+```bash
+Knot__ConnectionString="Host=127.0.0.1;Database=knot;Username=knot;Password=***"
+Knot__JwtSecret="base64(32 bytes)"
+```
+
+### 3. 客户端
+
+```bash
+cd client
+npm install
+npm run tauri dev                # 桌面
+npm run tauri build              # 出安装包
+```
+
+默认连接 `http://127.0.0.1:5099`，可在「设置」里改成局域网/公网地址。
+
+## 测试
+
+```bash
+dotnet test Knot.slnx                              # 28 项服务端测试
+cd client/src-tauri && cargo test --lib            # 6 项密码学/存储测试
+cd client && npm run build                         # 前端类型检查 + 构建
+```
+
+`cargo test` 中的 `parity_with_server_vectors` 会用 `docs/test-vectors.json`
+校验 Rust 与 C# 的身份串、公钥、签名逐字节一致 —— 这是 E2E 加密的底线。
+
+## 安全模型（摘要）
+
+| 项目 | 设计 |
+|---|---|
+| 身份 | seed(32B) → HKDF 派生 Ed25519 / X25519 / vault 三把密钥 |
+| 存储串 | `knot1 + Base58(0x01‖seed‖CRC32)`，约 55 字符 |
+| 登录 | 挑战-签名换 JWT，服务端只存公钥 |
+| 条目 | 每条独立 AES-256-GCM 密钥，OMK 派生 wrap key 包裹，AAD 绑定 item_id+type |
+| 邀请 | `kni1.org.secret.blob`，blob 内含 OMK，服务端只存 secret 的 SHA-256 |
+| 换设备 | OMK 用身份公钥做 X25519 密封盒托管到服务端，服务端不可解 |
+| 本地库 | payload 落盘前 AES-256-GCM(vault_key)；后续升级 SQLCipher |
+| 网络 | 所有请求由 Rust(reqwest) 发起，令牌不暴露给页面脚本 |
+
+详见 [docs/CRYPTO.md](docs/CRYPTO.md)。
+
+## 平台状态
+
+| 平台 | 状态 |
+|---|---|
+| macOS | ✅ 已在本机跑通（截图验证） |
+| Linux (deb/AppImage) | 🟡 代码就绪，需在 80 服务器/CI 出包 |
+| Windows | 🟡 代码就绪，需在 Windows 实机 `npm run tauri build` |
+| Android | 🟡 需安装 JDK17 + Android SDK/NDK 后 `tauri android init` |
+| iOS | 🔴 需完整 Xcode + Apple 开发者账号 |
+
+## 已知限制
+
+- 身份串泄露 = 账号失守，无法找回；请离线备份
+- 移除成员后若不轮换 OMK，其历史数据仍可解密（响应头会提示 `X-Recommend-Key-Rotation`）
+- 服务端可见元数据：谁在何时改了哪条、密文大小
+- 搜索目前是本地明文内存过滤，M6 做盲索引
+- 实时同步当前为「打开组织/手动同步」+ SSE 端点（客户端尚未接入 SSE）

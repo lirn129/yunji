@@ -1,0 +1,278 @@
+using System.Text.Json;
+using Knot.Api.Infrastructure;
+using Knot.Api.Services;
+using Knot.Core.Entities;
+using Knot.Data;
+using Microsoft.EntityFrameworkCore;
+
+namespace Knot.Api.Endpoints;
+
+public static class ItemEndpoints
+{
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    public record PutItemRequest(string? Type, bool Deleted, int? KeyVersion, string? WrappedKey, string? Nonce, string? Ciphertext);
+    public record BatchOp(string? ItemId, long IfMatch, string? Type, bool Deleted, int? KeyVersion, string? WrappedKey, string? Nonce, string? Ciphertext);
+    public record BatchRequest(List<BatchOp>? Ops);
+
+    private readonly record struct UpsertOutcome(IResult Result, Item? Item, bool Ok, long Rev);
+
+    public static RouteGroupBuilder MapItemEndpoints(this RouteGroupBuilder group)
+    {
+        group.MapGet("/orgs/{orgId}/changes", ChangesAsync).RequireAuthorization();
+        group.MapGet("/orgs/{orgId}/items/{itemId}", GetAsync).RequireAuthorization();
+        group.MapPut("/orgs/{orgId}/items/{itemId}", PutAsync).RequireAuthorization();
+        group.MapDelete("/orgs/{orgId}/items/{itemId}", DeleteAsync).RequireAuthorization();
+        group.MapPost("/orgs/{orgId}/items/batch", BatchAsync).RequireAuthorization();
+        return group;
+    }
+
+    private static object ToDto(Item i) => new
+    {
+        itemId = i.ItemId,
+        rev = i.Rev,
+        type = i.Type,
+        deleted = i.Deleted,
+        keyVersion = i.KeyVersion,
+        wrappedKey = Convert.ToBase64String(i.WrappedKey),
+        nonce = Convert.ToBase64String(i.Nonce),
+        ciphertext = Convert.ToBase64String(i.Ciphertext),
+        size = i.Size,
+        deviceId = i.DeviceId,
+        updatedAt = i.UpdatedAt,
+    };
+
+    private static bool TryB64(string? value, out byte[] bytes)
+    {
+        bytes = [];
+        if (string.IsNullOrEmpty(value)) return false;
+        var buffer = new byte[value.Length];
+        if (!Convert.TryFromBase64String(value, buffer, out var written)) return false;
+        bytes = buffer[..written];
+        return true;
+    }
+
+    private static long ParseIfMatch(string? header, out bool ok)
+    {
+        ok = false;
+        if (string.IsNullOrWhiteSpace(header)) return -1;
+        var raw = header.Trim().Trim('"');
+        if (raw == "*") { ok = true; return -2; }
+        if (long.TryParse(raw, out var rev) && rev >= 0) { ok = true; return rev; }
+        return -1;
+    }
+
+    private static IResult ConflictResult(Item current)
+        => ApiError.Conflict("rev 冲突，请合并后重试",
+            new { currentRev = current.Rev, itemId = current.ItemId, item = ToDto(current) });
+
+    /// <summary>请求体校验：Base64 / 长度 / 类型。</summary>
+    private static IResult? ValidateBody(string? type, string? wrappedKeyB64, string? nonceB64, string? ciphertextB64,
+        out string kind, out byte[] wrappedKey, out byte[] nonce, out byte[] ciphertext)
+    {
+        kind = string.IsNullOrWhiteSpace(type) ? "note" : type.Trim().ToLowerInvariant();
+        wrappedKey = nonce = ciphertext = [];
+
+        if (!TryB64(wrappedKeyB64, out wrappedKey) || wrappedKey.Length < 32)
+            return ApiError.BadRequest("wrappedKey 必须是 Base64（≥32 字节）");
+        if (!TryB64(nonceB64, out nonce) || nonce.Length != 12)
+            return ApiError.BadRequest("nonce 必须是 Base64（12 字节）");
+        if (!TryB64(ciphertextB64, out ciphertext) || ciphertext.Length < 16)
+            return ApiError.BadRequest("ciphertext 必须是 Base64（≥16 字节）");
+        if (kind is not ("note" or "todo"))
+            return ApiError.BadRequest("type 必须是 note 或 todo");
+        if (ciphertext.Length > 1024 * 1024)
+            return ApiError.BadRequest("条目超过 1 MiB 限制");
+        return null;
+    }
+
+    private static async Task<UpsertOutcome> UpsertAsync(
+        string orgId, string itemId, long ifMatch, string? type, bool deleted, int? keyVersion,
+        string? wrappedKeyB64, string? nonceB64, string? ciphertextB64,
+        KnotDbContext db, ChangeHub hub, HttpContext ctx, CancellationToken ct)
+    {
+        var accountId = ctx.User.AccountId();
+        var me = await db.FindMembershipAsync(orgId, accountId);
+        if (me is null) return new(ApiError.Forbidden("不是该组织成员"), null, false, 0);
+
+        if (!Guid.TryParse(itemId, out _)) return new(ApiError.BadRequest("itemId 必须是 UUID"), null, false, 0);
+
+        var invalid = ValidateBody(type, wrappedKeyB64, nonceB64, ciphertextB64,
+            out var kind, out var wrappedKey, out var nonce, out var ciphertext);
+        if (invalid is not null) return new(invalid, null, false, 0);
+
+        var existing = await db.Items.FirstOrDefaultAsync(i => i.OrgId == orgId && i.ItemId == itemId, ct);
+        if (existing is not null && existing.Rev != ifMatch && ifMatch != -2)
+            return new(ConflictResult(existing), existing, false, existing.Rev);
+        if (existing is null && ifMatch != 0 && ifMatch != -2)
+            return new(ApiError.Conflict("条目不存在，新建请使用 If-Match: 0", new { currentRev = 0 }), null, false, 0);
+
+        var rev = await RevAllocator.AllocateAsync(db, orgId, ct);
+        if (rev is null) return new(ApiError.NotFound("组织不存在"), null, false, 0);
+
+        var now = DateTime.UtcNow;
+        if (existing is null)
+        {
+            existing = new Item { OrgId = orgId, ItemId = itemId, CreatedBy = accountId, CreatedAt = now };
+            db.Items.Add(existing);
+        }
+
+        existing.Rev = rev.Value;
+        existing.Type = kind;
+        existing.Deleted = deleted;
+        existing.KeyVersion = keyVersion ?? 1;
+        existing.WrappedKey = wrappedKey;
+        existing.Nonce = nonce;
+        existing.Ciphertext = ciphertext;
+        existing.Size = ciphertext.Length;
+        existing.DeviceId = ctx.User.DeviceId();
+        existing.UpdatedBy = accountId;
+        existing.UpdatedAt = now;
+
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (Exception e) when (e is DbUpdateConcurrencyException or DbUpdateException)
+        {
+            db.ChangeTracker.Clear();
+            var current = await db.Items.FirstOrDefaultAsync(i => i.OrgId == orgId && i.ItemId == itemId, ct);
+            return current is null
+                ? new(ApiError.Conflict("并发写入冲突", new { currentRev = 0 }), null, false, 0)
+                : new(ConflictResult(current), current, false, current.Rev);
+        }
+
+        hub.Publish(new ChangeEvent(orgId, rev.Value, itemId, deleted, existing.DeviceId));
+        return new(Results.Json(new { itemId, rev = rev.Value, updatedAt = now }, options: Json), existing, true, rev.Value);
+    }
+
+    private static async Task<IResult> ChangesAsync(string orgId, long? cursor, int? limit, KnotDbContext db, HttpContext ctx, CancellationToken ct)
+    {
+        var me = await db.FindMembershipAsync(orgId, ctx.User.AccountId());
+        if (me is null) return ApiError.Forbidden("不是该组织成员");
+
+        var from = Math.Max(0, cursor ?? 0);
+        var take = Math.Clamp(limit ?? 200, 1, 500);
+        var rows = await db.Items
+            .Where(i => i.OrgId == orgId && i.Rev > from)
+            .OrderBy(i => i.Rev)
+            .Take(take + 1)
+            .ToListAsync(ct);
+
+        var hasMore = rows.Count > take;
+        if (hasMore) rows.RemoveAt(rows.Count - 1);
+
+        return Results.Json(new
+        {
+            items = rows.Select(ToDto),
+            nextCursor = rows.Count == 0 ? from : rows[^1].Rev,
+            hasMore,
+        }, options: Json);
+    }
+
+    private static async Task<IResult> GetAsync(string orgId, string itemId, KnotDbContext db, HttpContext ctx, CancellationToken ct)
+    {
+        var me = await db.FindMembershipAsync(orgId, ctx.User.AccountId());
+        if (me is null) return ApiError.Forbidden("不是该组织成员");
+
+        var item = await db.Items.FirstOrDefaultAsync(i => i.OrgId == orgId && i.ItemId == itemId, ct);
+        if (item is null) return ApiError.NotFound("条目不存在");
+        return Results.Json(ToDto(item), options: Json);
+    }
+
+    private static async Task<IResult> PutAsync(string orgId, string itemId, PutItemRequest req, KnotDbContext db, ChangeHub hub, HttpContext ctx, CancellationToken ct)
+    {
+        var ifMatch = ParseIfMatch(ctx.Request.Headers.IfMatch.ToString(), out var ok);
+        if (!ok) return ApiError.BadRequest("缺少或非法的 If-Match 头（新建使用 If-Match: 0）");
+
+        var idemKey = ctx.Request.Headers["Idempotency-Key"].ToString();
+        if (!string.IsNullOrWhiteSpace(idemKey))
+        {
+            var cached = await db.IdempotencyKeys.FirstOrDefaultAsync(k => k.Key == idemKey && k.AccountId == ctx.User.AccountId(), ct);
+            if (cached is not null)
+                return Results.Bytes(cached.Response, "application/json");
+        }
+
+        var outcome = await UpsertAsync(orgId, itemId, ifMatch, req.Type, req.Deleted, req.KeyVersion,
+            req.WrappedKey, req.Nonce, req.Ciphertext, db, hub, ctx, ct);
+
+        if (outcome.Ok && !string.IsNullOrWhiteSpace(idemKey))
+        {
+            var payload = JsonSerializer.SerializeToUtf8Bytes(new { itemId, rev = outcome.Rev }, Json);
+            db.IdempotencyKeys.Add(new IdempotencyKey
+            {
+                Key = idemKey,
+                AccountId = ctx.User.AccountId(),
+                Response = payload,
+                CreatedAt = DateTime.UtcNow,
+            });
+            try { await db.SaveChangesAsync(ct); }
+            catch (DbUpdateException) { /* 并发同 key：以先落库者为准，忽略 */ }
+        }
+
+        return outcome.Result;
+    }
+
+    private static async Task<IResult> DeleteAsync(string orgId, string itemId, KnotDbContext db, ChangeHub hub, HttpContext ctx, CancellationToken ct)
+    {
+        var me = await db.FindMembershipAsync(orgId, ctx.User.AccountId());
+        if (me is null) return ApiError.Forbidden("不是该组织成员");
+
+        var ifMatch = ParseIfMatch(ctx.Request.Headers.IfMatch.ToString(), out var ok);
+        if (!ok) return ApiError.BadRequest("缺少或非法的 If-Match 头");
+
+        var existing = await db.Items.FirstOrDefaultAsync(i => i.OrgId == orgId && i.ItemId == itemId, ct);
+        if (existing is null) return ApiError.NotFound("条目不存在");
+        if (existing.Rev != ifMatch) return ConflictResult(existing);
+        if (existing.Deleted)
+            return Results.Json(new { itemId, rev = existing.Rev, updatedAt = existing.UpdatedAt, deleted = true }, options: Json);
+
+        var rev = await RevAllocator.AllocateAsync(db, orgId, ct);
+        if (rev is null) return ApiError.NotFound("组织不存在");
+
+        existing.Rev = rev.Value;
+        existing.Deleted = true;
+        existing.DeviceId = ctx.User.DeviceId();
+        existing.UpdatedBy = ctx.User.AccountId();
+        existing.UpdatedAt = DateTime.UtcNow;
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            db.ChangeTracker.Clear();
+            var current = await db.Items.FirstAsync(i => i.OrgId == orgId && i.ItemId == itemId, ct);
+            return ConflictResult(current);
+        }
+
+        hub.Publish(new ChangeEvent(orgId, rev.Value, itemId, true, existing.DeviceId));
+        return Results.Json(new { itemId, rev = rev.Value, updatedAt = existing.UpdatedAt, deleted = true }, options: Json);
+    }
+
+    private static async Task<IResult> BatchAsync(string orgId, BatchRequest req, KnotDbContext db, ChangeHub hub, HttpContext ctx, CancellationToken ct)
+    {
+        var me = await db.FindMembershipAsync(orgId, ctx.User.AccountId());
+        if (me is null) return ApiError.Forbidden("不是该组织成员");
+        if (req.Ops is null || req.Ops.Count == 0) return ApiError.BadRequest("ops 不能为空");
+        if (req.Ops.Count > 200) return ApiError.BadRequest("单批最多 200 条");
+
+        var results = new List<object>(req.Ops.Count);
+        foreach (var op in req.Ops)
+        {
+            if (string.IsNullOrWhiteSpace(op.ItemId))
+            {
+                results.Add(new { itemId = op.ItemId, ok = false, error = "itemId 不能为空" });
+                continue;
+            }
+
+            var outcome = await UpsertAsync(orgId, op.ItemId, op.IfMatch, op.Type, op.Deleted, op.KeyVersion,
+                op.WrappedKey, op.Nonce, op.Ciphertext, db, hub, ctx, ct);
+            results.Add(outcome.Ok
+                ? new { itemId = op.ItemId, ok = true, rev = outcome.Rev }
+                : new { itemId = op.ItemId, ok = false, currentRev = outcome.Item?.Rev ?? 0 });
+            db.ChangeTracker.Clear();
+        }
+        return Results.Json(new { results }, options: Json);
+    }
+}

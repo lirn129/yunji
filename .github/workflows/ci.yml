@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  server:
+    name: 服务端测试
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: 恢复
+        run: dotnet restore Knot.slnx
+      - name: 测试
+        run: dotnet test Knot.slnx --configuration Release --no-restore
+
+  client:
+    name: 客户端构建与密码学测试
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 系统依赖（Tauri Linux）
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev patchelf
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - name: 前端依赖
+        working-directory: client
+        run: npm ci
+      - name: 类型检查 + 构建
+        working-directory: client
+        run: npm run build
+      - name: Rust 单元测试（与 C# 测试向量对拍）
+        working-directory: client/src-tauri
+        run: cargo test --lib
+      - name: Rust 编译检查（含全部平台特性）
+        working-directory: client/src-tauri
+        run: cargo check --all-targets
