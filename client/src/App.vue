@@ -1,5 +1,26 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import {
+  Bell,
+  CheckSquare,
+  EyeOff,
+  FilePlus2,
+  FileText,
+  Inbox,
+  KeyRound,
+  ListPlus,
+  ListTodo,
+  Lock,
+  Pin,
+  LogIn,
+  Plus,
+  Search,
+  Settings,
+  Settings2,
+  Trash2,
+  UserPlus,
+  Users,
+} from 'lucide-vue-next'
 import { useSession } from './stores/session'
 import { api, errorMessage, serverUrl, setServerUrl } from './lib/api'
 import { exportArchive, exportPlaintext } from './lib/export'
@@ -131,6 +152,7 @@ function previewOf(item: ItemRow): string {
     return list.length === 0 ? '空清单' : `剩余 ${left} / 共 ${list.length}`
   }
   const plain = (parsed.body ?? '')
+    .replace(/<[^>]+>/g, ' ')
     .replace(/^#{1,6}\s+/gm, '')
     .replace(/[*_`>~]/g, '')
     .replace(/\[(.*?)\]\(.*?\)/g, '$1')
@@ -482,28 +504,34 @@ async function logout() {
     <aside class="sidebar">
       <div class="brand">
         <span class="mark">K</span>
-        <span>Knot</span>
+        <div class="brand-text">
+          <span class="brand-name">Knot</span>
+          <span class="brand-sub">结记</span>
+        </div>
       </div>
 
-      <button
-        class="nav-todos"
-        :class="{ active: session.view === 'todos' }"
-        @click="session.setView('todos')"
-      >
-        <span>☑ 我的待办</span>
-        <span v-if="session.openTodoCount" class="nav-count" :class="{ hot: session.overdueCount > 0 }">
-          {{ session.openTodoCount }}
-        </span>
-      </button>
-
-      <button
-        class="nav-todos"
-        :class="{ active: session.view === 'reminders' }"
-        @click="session.setView('reminders')"
-      >
-        <span>🔔 提醒中心</span>
-        <span v-if="session.reminderLog.length" class="nav-count">{{ session.reminderLog.length }}</span>
-      </button>
+      <nav class="primary-nav">
+        <button
+          class="nav-item"
+          :class="{ active: session.view === 'todos' }"
+          @click="session.setView('todos')"
+        >
+          <ListTodo :size="16" />
+          <span class="nav-label">我的待办</span>
+          <span v-if="session.openTodoCount" class="nav-count" :class="{ hot: session.overdueCount > 0 }">
+            {{ session.openTodoCount }}
+          </span>
+        </button>
+        <button
+          class="nav-item"
+          :class="{ active: session.view === 'reminders' }"
+          @click="session.setView('reminders')"
+        >
+          <Bell :size="16" />
+          <span class="nav-label">提醒中心</span>
+          <span v-if="session.reminderLog.length" class="nav-count">{{ session.reminderLog.length }}</span>
+        </button>
+      </nav>
 
       <div class="section-label">组织</div>
       <nav class="orgs">
@@ -514,15 +542,18 @@ async function logout() {
           :class="{ active: session.view === 'org' && org.org_id === session.currentOrgId }"
           @click="session.selectOrg(org.org_id)"
         >
+          <span class="org-avatar">{{ org.name.slice(0, 1).toUpperCase() }}</span>
           <span class="org-name">{{ org.name }}</span>
-          <span class="org-role">{{ org.role === 'owner' ? '创建者' : org.role === 'admin' ? '管理员' : '成员' }}</span>
+          <span v-if="org.role !== 'member'" class="org-role">
+            {{ org.role === 'owner' ? '创建者' : '管理员' }}
+          </span>
         </button>
         <p v-if="session.orgs.length === 0" class="empty-hint">还没有组织</p>
       </nav>
 
       <div class="org-actions">
-        <button @click="showCreateOrg = true">＋ 新建组织</button>
-        <button @click="showJoin = true">⇢ 加入组织</button>
+        <button @click="showCreateOrg = true"><Plus :size="15" /> 新建组织</button>
+        <button @click="showJoin = true"><LogIn :size="15" /> 加入组织</button>
       </div>
 
       <div class="spacer" />
@@ -533,6 +564,7 @@ async function logout() {
           <span class="account-name">{{ session.displayName || '我的身份' }}</span>
           <span class="mono">{{ accountLabel }}</span>
         </span>
+        <Settings :size="15" class="account-cog" />
       </button>
     </aside>
 
@@ -599,16 +631,22 @@ async function logout() {
       <header>
         <h2>{{ session.currentOrg?.name ?? '未选择组织' }}</h2>
         <div class="list-actions">
-          <button class="ghost" :disabled="!canManage" @click="showInvite = true">邀请</button>
-          <button class="ghost" @click="openMembers">成员</button>
-          <button class="ghost" title="回收站" @click="openTrash">🗑</button>
-          <button class="ghost" title="组织设置" @click="openOrgSettings">⚙</button>
+          <button class="icon-btn" title="邀请成员" :disabled="!canManage" @click="showInvite = true">
+            <UserPlus :size="16" />
+          </button>
+          <button class="icon-btn" title="成员" @click="openMembers"><Users :size="16" /></button>
+          <button class="icon-btn" title="回收站" @click="openTrash"><Trash2 :size="16" /></button>
+          <button class="icon-btn" title="组织设置" @click="openOrgSettings"><Settings2 :size="16" /></button>
         </div>
       </header>
 
       <div class="new-row">
-        <button class="primary-soft" @click="session.newItem('note')">＋ 笔记</button>
-        <button class="primary-soft" @click="session.newItem('todo')">＋ 待办</button>
+        <button class="new-btn main" @click="session.newItem('note')">
+          <FilePlus2 :size="15" /> 笔记
+        </button>
+        <button class="new-btn" @click="session.newItem('todo')">
+          <ListPlus :size="15" /> 待办
+        </button>
       </div>
 
       <div v-if="session.tagStats.length" class="tag-row">
@@ -624,15 +662,21 @@ async function logout() {
       </div>
 
       <div class="search-row">
-        <input v-model="query" class="search" placeholder="搜索标题、正文、待办…" />
+        <div class="search-box">
+          <Search :size="14" class="search-icon" />
+          <input v-model="query" class="search" placeholder="搜索标题、正文、待办…" />
+        </div>
         <span v-if="query" class="search-count">{{ filteredItems.length }}/{{ session.items.length }}</span>
       </div>
 
-      <div v-if="session.items.length === 0" class="items">
-        <p class="empty-hint">这里还没有内容</p>
+      <div v-if="session.items.length === 0" class="items empty-state">
+        <Inbox :size="28" />
+        <p>这里还没有内容</p>
+        <span>用上方按钮新建一条笔记或待办</span>
       </div>
-      <div v-else-if="filteredItems.length === 0" class="items">
-        <p class="empty-hint">没有匹配「{{ query }}」的内容</p>
+      <div v-else-if="filteredItems.length === 0" class="items empty-state">
+        <Search :size="26" />
+        <p>没有匹配「{{ query }}」的内容</p>
       </div>
       <VirtualList v-else-if="virtualize" :count="filteredItems.length" :item-height="76" class="items">
         <template #default="{ start, end }">
@@ -643,13 +687,16 @@ async function logout() {
             :class="{ active: item.item_id === session.selectedItemId }"
             @click="session.selectedItemId = item.item_id"
           >
-            <span class="item-icon">{{ item.item_type === 'todo' ? '☑' : '✎' }}</span>
+            <span class="item-icon">
+              <CheckSquare v-if="item.item_type === 'todo'" :size="16" />
+              <FileText v-else :size="16" />
+            </span>
             <span class="item-main">
               <span class="item-title">
-                <span v-if="isPinned(item)" class="pin">📌</span>
-                <span v-if="item.scope === 'private'" class="pin" title="仅自己可见">🙈</span>
-                <span v-if="item.locked" class="pin" title="密码保护">🔑</span>
-                <span v-if="isEditLocked(item)" class="pin" title="已锁定编辑">🔒</span>{{
+                <span v-if="isPinned(item)" class="pin" title="置顶"><Pin :size="11" /></span>
+                <span v-if="item.scope === 'private'" class="pin" title="仅自己可见"><EyeOff :size="11" /></span>
+                <span v-if="item.locked" class="pin" title="密码保护"><KeyRound :size="11" /></span>
+                <span v-if="isEditLocked(item)" class="pin" title="已锁定编辑"><Lock :size="11" /></span>{{
                   item.locked && !item.payload ? '已锁定条目' : titleOf(item)
                 }}
               </span>
@@ -673,7 +720,10 @@ async function logout() {
           :class="{ active: item.item_id === session.selectedItemId }"
           @click="session.selectedItemId = item.item_id"
         >
-          <span class="item-icon">{{ item.item_type === 'todo' ? '☑' : '✎' }}</span>
+          <span class="item-icon">
+            <CheckSquare v-if="item.item_type === 'todo'" :size="16" />
+            <FileText v-else :size="16" />
+          </span>
           <span class="item-main">
             <span class="item-title">
               <span v-if="isPinned(item)" class="pin">📌</span>
@@ -1036,12 +1086,7 @@ async function logout() {
   color: #b91c1c;
 }
 
-@media (prefers-color-scheme: dark) {
-  .nav-count.hot {
-    background: #451a1a;
-    color: #fca5a5;
-  }
-}
+
 
 .section-label {
   font-size: 11px;
@@ -1308,11 +1353,7 @@ h2 {
   font-weight: 600;
 }
 
-@media (prefers-color-scheme: dark) {
-  .undo-bar button {
-    color: #a5b4fc;
-  }
-}
+
 
 .search-row {
   display: flex;
@@ -1754,6 +1795,452 @@ h2 {
   font-size: 12.5px;
   box-shadow: var(--shadow);
   z-index: 100;
+}
+
+
+/* ---------- 视觉精修 ---------- */
+.shell {
+  grid-template-columns: var(--sidebar-w) var(--list-w) minmax(0, 1fr);
+}
+
+.sidebar {
+  padding: 18px 14px 14px;
+  gap: 10px;
+  background: linear-gradient(180deg, #f9f5ef 0%, #f3ede3 100%);
+  border-right: 1px solid var(--border);
+}
+
+.brand {
+  gap: 10px;
+  padding: 2px 6px 12px;
+}
+
+.mark {
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  background: linear-gradient(145deg, #f08344, #d94f0c);
+  box-shadow: 0 6px 16px rgba(217, 79, 12, 0.28);
+  font-size: 14px;
+}
+
+.brand-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.2;
+}
+
+.brand-name {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+}
+
+.brand-sub {
+  font-size: 10px;
+  color: var(--text-faint);
+  letter-spacing: 3px;
+}
+
+.primary-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  color: var(--text-soft);
+  font-size: 13px;
+}
+
+.nav-item:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.nav-item.active {
+  background: var(--bg-panel);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+}
+
+.nav-item.active svg {
+  color: var(--accent);
+}
+
+.nav-label {
+  flex: 1;
+  text-align: left;
+}
+
+.nav-count {
+  min-width: 20px;
+  text-align: center;
+  font-size: 10.5px;
+  background: var(--bg-hover);
+  color: var(--text-soft);
+  border-radius: 999px;
+  padding: 1px 6px;
+}
+
+.nav-count.hot {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.section-label {
+  margin-top: 6px;
+  padding: 6px 10px 2px;
+  font-size: 10.5px;
+  letter-spacing: 1.4px;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.orgs {
+  gap: 2px;
+}
+
+.org {
+  gap: 9px;
+  padding: 7px 9px;
+  border-radius: 10px;
+}
+
+.org-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--text-soft);
+  flex-shrink: 0;
+}
+
+.org.active {
+  background: var(--bg-panel);
+  box-shadow: var(--shadow-sm);
+}
+
+.org.active .org-avatar {
+  background: var(--accent-soft);
+  border-color: transparent;
+  color: var(--accent-strong);
+}
+
+.org-name {
+  flex: 1;
+  font-size: 13px;
+}
+
+.org-role {
+  font-size: 10px;
+  color: var(--text-faint);
+  background: var(--bg-soft);
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+
+.org-actions button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  font-size: 12.5px;
+}
+
+.account {
+  padding: 9px;
+  border-radius: 12px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+}
+
+.account-cog {
+  margin-left: auto;
+  color: var(--text-faint);
+}
+
+.avatar {
+  background: linear-gradient(145deg, #ffe3cd, #ffd3b0);
+  color: var(--accent-strong);
+}
+
+.list {
+  background: var(--bg-panel);
+}
+
+.list header {
+  padding: 18px 16px 10px;
+  align-items: flex-start;
+}
+
+.list header h2 {
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.2px;
+}
+
+.head-count {
+  font-size: 11.5px;
+  color: var(--text-faint);
+  background: var(--bg-soft);
+  border-radius: 999px;
+  padding: 2px 8px;
+  margin-top: 3px;
+}
+
+.list-actions {
+  gap: 2px;
+}
+
+.new-row {
+  gap: 8px;
+  padding: 0 16px 12px;
+}
+
+.new-btn {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: var(--bg-soft);
+  color: var(--text-soft);
+  font-size: 12.5px;
+}
+
+.new-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.new-btn.main {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.new-btn.main:hover {
+  background: #fbe0cd;
+}
+
+.tag-row {
+  padding: 0 16px 10px;
+  gap: 5px;
+}
+
+.tag-chip {
+  font-size: 11px;
+  color: var(--text-soft);
+  background: var(--bg-soft);
+  border: 1px solid transparent;
+  border-radius: 999px;
+  padding: 2px 9px;
+}
+
+.tag-chip:hover {
+  border-color: var(--border-strong);
+}
+
+.tag-chip.active {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  border-color: transparent;
+}
+
+.search-row {
+  padding: 0 16px 12px;
+  gap: 8px;
+}
+
+.search-box {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+}
+
+.search-icon {
+  position: absolute;
+  left: 10px;
+  color: var(--text-faint);
+  pointer-events: none;
+}
+
+.search {
+  width: 100%;
+  padding: 8px 10px 8px 30px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-inset);
+  font-size: 12.5px;
+}
+
+.search:focus {
+  border-color: var(--accent);
+  background: var(--bg-panel);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+  outline: none;
+}
+
+.items {
+  padding: 2px 10px 10px;
+}
+
+.item {
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  margin-bottom: 2px;
+}
+
+.item:hover {
+  background: var(--bg-inset);
+  border-color: var(--border);
+}
+
+.item.active {
+  background: var(--accent-soft);
+  border-color: #f2d3ba;
+}
+
+.item-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  background: var(--bg-soft);
+  color: var(--text-soft);
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.item.active .item-icon {
+  background: #fffaf5;
+  color: var(--accent-strong);
+}
+
+.item-title {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.item-preview {
+  font-size: 12px;
+  color: var(--text-faint);
+  margin-top: 3px;
+}
+
+.item-meta {
+  font-size: 10.5px;
+}
+
+.pin {
+  display: inline-flex;
+  vertical-align: -2px;
+  color: var(--text-faint);
+  margin-right: 3px;
+}
+
+.item.active .pin {
+  color: var(--accent-strong);
+}
+
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  text-align: center;
+  color: var(--text-faint);
+  padding: 48px 24px;
+}
+
+.empty-state p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-soft);
+}
+
+.empty-state span {
+  font-size: 11.5px;
+}
+
+.list footer {
+  padding: 10px 14px;
+  background: var(--bg-panel);
+}
+
+.sync {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--bg-soft);
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.sync:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.status {
+  font-size: 11px;
+}
+
+.todo-group {
+  margin-bottom: 14px;
+}
+
+.group-label {
+  padding: 8px 8px 5px;
+  font-size: 10.5px;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+}
+
+.todo-row {
+  border-radius: 10px;
+  padding: 8px;
+}
+
+.todo-row:hover {
+  background: var(--bg-inset);
+}
+
+.todo-text {
+  font-size: 13px;
+}
+
+.reminder-row {
+  border: 1px solid transparent;
+  border-radius: 10px;
+  padding: 10px;
+}
+
+.reminder-row:hover {
+  background: var(--bg-inset);
+  border-color: var(--border);
 }
 
 @media (max-width: 900px) {

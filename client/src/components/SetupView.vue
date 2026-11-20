@@ -95,7 +95,8 @@ async function importIdentity() {
   gap: 18px;
   padding: 32px;
   background:
-    radial-gradient(1200px 600px at 50% -10%, var(--accent-soft), transparent 60%),
+    radial-gradient(900px 520px at 50% -8%, #ffe7d5 0%, transparent 62%),
+    radial-gradient(700px 420px at 100% 100%, #fdf3e8 0%, transparent 55%),
     var(--bg);
 }
 
@@ -104,16 +105,17 @@ async function importIdentity() {
   max-width: 440px;
   background: var(--bg-panel);
   border: 1px solid var(--border);
-  border-radius: 16px;
-  padding: 32px;
-  box-shadow: var(--shadow);
+  border-radius: 20px;
+  padding: 34px;
+  box-shadow: var(--shadow-lg);
 }
 
 .logo {
   width: 44px;
   height: 44px;
-  border-radius: 12px;
-  background: var(--accent);
+  border-radius: 13px;
+  background: linear-gradient(145deg, #f08344, #d94f0c);
+  box-shadow: 0 8px 20px rgba(217, 79, 12, 0.28);
   color: #fff;
   display: grid;
   place-items: center;

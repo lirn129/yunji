@@ -9,6 +9,7 @@ import { useSession } from '../stores/session'
 import { useEditLock } from '../lib/editLock'
 import ItemPermissions from './ItemPermissions.vue'
 import ItemHistory from './ItemHistory.vue'
+import { EyeOff, Globe, History, KeyRound, Lock, Pin, ShieldCheck, Trash2, Unlock } from 'lucide-vue-next'
 import PasswordMenu from './PasswordMenu.vue'
 import LockConfirm from './LockConfirm.vue'
 // Milkdown 体积较大，按需加载，避免拖慢启动
@@ -250,18 +251,51 @@ onBeforeUnmount(() => {
       <span class="state">{{ saved ? '已保存' : '编辑中…' }}</span>
       <span v-if="item.dirty" class="dirty">待同步</span>
 
-      <button class="pin-toggle" :class="{ on: draft.pinned }" @click="togglePin">
-        {{ draft.pinned ? '📌 已置顶' : '📌 置顶' }}
-      </button>
-      <button class="meta-btn" @click="showAcl = true">权限</button>
-      <button class="meta-btn" @click="showHistory = true">历史</button>
-      <button v-if="!editLocked" class="meta-btn" @click="lockEditing">🔒 锁定编辑</button>
-      <button v-else class="meta-btn locked" @click="requestUnlock">🔓 已锁定</button>
-      <button class="meta-btn" @click="showLock = true">{{ item.locked ? '🔑 密码' : '🔒 加密' }}</button>
-      <button class="scope-toggle" :class="{ on: scope === 'private' }" @click="toggleScope">
-        {{ scope === 'private' ? '🔒 仅自己' : '👥 组织可见' }}
-      </button>
-      <button class="danger" @click="remove">{{ confirming ? '确认删除？' : '删除' }}</button>
+      <div class="bar-actions">
+        <button class="icon-btn" :class="{ on: draft.pinned }" title="置顶" @click="togglePin">
+          <Pin :size="15" />
+        </button>
+        <button
+          class="icon-btn"
+          :class="{ on: scope === 'private' }"
+          :title="scope === 'private' ? '仅自己可见' : '组织可见'"
+          @click="toggleScope"
+        >
+          <EyeOff v-if="scope === 'private'" :size="15" />
+          <Globe v-else :size="15" />
+        </button>
+        <button
+          class="icon-btn"
+          :class="{ locked: editLocked }"
+          :title="editLocked ? '已锁定编辑（点击临时解锁）' : '锁定编辑'"
+          @click="editLocked ? requestUnlock() : lockEditing()"
+        >
+          <Lock v-if="editLocked" :size="15" />
+          <Unlock v-else :size="15" />
+        </button>
+        <button
+          class="icon-btn"
+          :class="{ on: item.locked }"
+          :title="item.locked ? '密码保护' : '设置密码'"
+          @click="showLock = true"
+        >
+          <KeyRound :size="15" />
+        </button>
+        <button class="icon-btn" title="权限" @click="showAcl = true">
+          <ShieldCheck :size="15" />
+        </button>
+        <button class="icon-btn" title="修改历史" @click="showHistory = true">
+          <History :size="15" />
+        </button>
+        <span class="bar-sep" />
+        <button
+          class="icon-btn danger"
+          :title="confirming ? '再次点击确认删除' : '删除'"
+          @click="remove"
+        >
+          <Trash2 :size="15" />
+        </button>
+      </div>
     </header>
 
     <div v-if="editLocked" class="lock-banner">
@@ -411,12 +445,7 @@ onBeforeUnmount(() => {
   background: #fef3c7;
 }
 
-@media (prefers-color-scheme: dark) {
-  .meta-btn.locked {
-    color: #fcd34d;
-    background: #451a03;
-  }
-}
+
 
 .meta-btn:disabled,
 .pin-toggle:disabled,
@@ -473,12 +502,7 @@ onBeforeUnmount(() => {
   background: #fef3c7;
 }
 
-@media (prefers-color-scheme: dark) {
-  .scope-toggle.on {
-    color: #fcd34d;
-    background: #451a03;
-  }
-}
+
 
 .danger {
   color: var(--danger);
@@ -676,4 +700,124 @@ onBeforeUnmount(() => {
   padding: 6px 12px;
   border-radius: 999px;
 }
+
+/* ---------- 视觉精修 ---------- */
+.editor-shell {
+  padding: 20px 32px 20px;
+}
+
+.bar {
+  gap: 8px;
+  padding-bottom: 14px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.kind {
+  font-size: 10.5px;
+  letter-spacing: 1.2px;
+  font-weight: 650;
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  padding: 3px 9px;
+}
+
+.state,
+.dirty,
+.count {
+  font-size: 11.5px;
+  color: var(--text-faint);
+}
+
+.bar-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.bar-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+  margin: 0 5px;
+}
+
+.icon-btn.on {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.title {
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: -0.4px;
+  padding: 2px 0 8px;
+}
+
+.tags {
+  gap: 6px;
+  padding-bottom: 12px;
+}
+
+.tag {
+  background: var(--bg-soft);
+  color: var(--text-soft);
+  font-size: 11px;
+}
+
+.tag:hover {
+  color: var(--accent-strong);
+}
+
+.tag-input {
+  font-size: 12px;
+}
+
+.attach {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border);
+}
+
+.attach-head {
+  color: var(--text-faint);
+  font-size: 11.5px;
+}
+
+.attach-add {
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+
+.lock-banner {
+  border: 1px solid #f2d3ba;
+  background: #fff8f1;
+  border-radius: 10px;
+  padding: 8px 12px;
+}
+
+.todo {
+  border-radius: 10px;
+  padding: 8px 6px;
+}
+
+.todo:hover {
+  background: var(--bg-inset);
+}
+
+.todo input[type='checkbox'] {
+  accent-color: var(--accent);
+}
+
+.add {
+  border-radius: 10px;
+  padding: 8px 10px;
+}
+
+.submit {
+  border-radius: 10px;
+}
+
 </style>

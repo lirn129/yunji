@@ -1,37 +1,48 @@
 :root {
-  --bg: #f6f7f9;
-  --bg-panel: #ffffff;
-  --bg-soft: #f0f1f4;
-  --bg-hover: #e9ebef;
-  --border: #e2e4e9;
-  --text: #1d2027;
-  --text-soft: #6b7280;
-  --text-faint: #9aa1ad;
-  --accent: #4f46e5;
-  --accent-soft: #eef0ff;
-  --danger: #dc2626;
-  --ok: #059669;
-  --radius: 10px;
-  --shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 4px 12px rgba(16, 24, 40, 0.05);
-  color-scheme: light dark;
-}
+  color-scheme: light;
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #16181d;
-    --bg-panel: #1d2027;
-    --bg-soft: #23262e;
-    --bg-hover: #2b2f38;
-    --border: #2e323b;
-    --text: #e8eaef;
-    --text-soft: #9aa1ad;
-    --text-faint: #6b7280;
-    --accent: #8b8bf5;
-    --accent-soft: #262a45;
-    --danger: #f87171;
-    --ok: #34d399;
-    --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.25);
-  }
+  /* 背景与表面 */
+  --bg: #f6f2ec;
+  --bg-panel: #fffdfa;
+  --bg-soft: #f2ece3;
+  --bg-hover: #eae2d6;
+  --bg-inset: #f8f4ee;
+
+  /* 文字 */
+  --text: #211c16;
+  --text-soft: #6d6355;
+  --text-faint: #9c9182;
+
+  /* 强调色：暖橙 */
+  --accent: #e2621b;
+  --accent-strong: #c14f10;
+  --accent-soft: #fdeee3;
+  --accent-ring: rgba(226, 98, 27, 0.22);
+
+  /* 语义色 */
+  --danger: #c0392b;
+  --danger-soft: #fdeceb;
+  --ok: #2f7d5a;
+  --ok-soft: #e9f5ef;
+
+  /* 线条与阴影 */
+  --border: #e7ded1;
+  --border-strong: #d9cdbc;
+  --shadow-sm: 0 1px 2px rgba(62, 48, 32, 0.05);
+  --shadow: 0 2px 6px rgba(62, 48, 32, 0.06), 0 12px 28px rgba(62, 48, 32, 0.07);
+  --shadow-lg: 0 18px 48px rgba(62, 48, 32, 0.16);
+
+  /* 圆角与间距 */
+  --radius-sm: 8px;
+  --radius: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 20px;
+
+  --sidebar-w: 236px;
+  --list-w: 336px;
+
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', sans-serif;
 }
 
 * {
@@ -54,15 +65,19 @@ body,
 }
 
 body {
-  -webkit-tap-highlight-color: transparent;
-  -webkit-text-size-adjust: 100%;
-  overscroll-behavior: none;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
-    'Microsoft YaHei', sans-serif;
   background: var(--bg);
   color: var(--text);
   font-size: 14px;
+  line-height: 1.6;
   -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+  overscroll-behavior: none;
+}
+
+::selection {
+  background: var(--accent-soft);
+  color: var(--text);
 }
 
 button {
@@ -71,28 +86,88 @@ button {
   border: none;
   background: none;
   cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease,
+    border-color 0.15s ease,
+    opacity 0.15s ease;
+}
+
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--accent-ring);
+  outline-offset: 1px;
 }
 
 input,
-textarea {
+textarea,
+select {
   font: inherit;
   color: inherit;
 }
 
 .mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-faint);
+  letter-spacing: 0.2px;
+}
+
+/* 通用图标按钮（非 scoped，供各组件复用） */
+.icon-btn {
+  width: 30px;
+  height: 30px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: var(--radius-sm);
+  color: var(--text-soft);
+  flex-shrink: 0;
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: var(--bg-soft);
+  color: var(--text);
+}
+
+.icon-btn.on {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.icon-btn.locked {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+
+.icon-btn.danger:hover:not(:disabled) {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.icon-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
 }
+
 ::-webkit-scrollbar-thumb {
-  background: var(--border);
-  border-radius: 8px;
+  background: var(--border-strong);
+  border-radius: 10px;
+  border: 3px solid transparent;
+  background-clip: content-box;
 }
+
+::-webkit-scrollbar-thumb:hover {
+  background: #c8b9a4;
+  background-clip: content-box;
+}
+
 ::-webkit-scrollbar-track {
   background: transparent;
 }
@@ -104,6 +179,12 @@ textarea {
   color: var(--text-soft);
 }
 
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
 
 /* 移动端触控目标与输入缩放 */
 @media (pointer: coarse) {
@@ -112,6 +193,11 @@ textarea {
   .todo-row,
   .org {
     min-height: 40px;
+  }
+
+  .icon-btn {
+    width: 40px;
+    height: 40px;
   }
 
   .mini {
@@ -125,7 +211,6 @@ textarea {
 }
 
 @media (max-width: 900px) {
-  /* iOS 聚焦时若字号 < 16px 会自动放大页面 */
   input,
   textarea,
   select {

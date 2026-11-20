@@ -149,12 +149,7 @@ h3 {
   border-radius: 9px;
 }
 
-@media (prefers-color-scheme: dark) {
-  .tip.danger {
-    color: #fcd34d;
-    background: #451a03;
-  }
-}
+
 
 .field-label {
   display: block;
