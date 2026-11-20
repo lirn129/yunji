@@ -90,6 +90,8 @@ rust {
 }
 
 dependencies {
+    // 内置 ML Kit 模型：不依赖 Google Play 服务在线下载
+    implementation("com.google.mlkit:barcode-scanning:17.3.0")
     implementation("androidx.webkit:webkit:1.14.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.activity:activity-ktx:1.10.1")

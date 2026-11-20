@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { MonitorSmartphone, ShieldCheck, Users } from 'lucide-vue-next'
+import { MonitorSmartphone, ScanLine, ShieldCheck, Users } from 'lucide-vue-next'
 import { useSession } from '../stores/session'
-import { errorMessage } from '../lib/api'
+import { errorMessage, platform } from '../lib/api'
 
 const session = useSession()
 const mode = ref<'create' | 'import'>('create')
 const identityInput = ref('')
 const busy = ref(false)
+const scanning = ref(false)
 const error = ref('')
+
+const canScan = platform() === 'android' || platform() === 'ios'
 
 async function create() {
   busy.value = true
@@ -19,6 +22,39 @@ async function create() {
     error.value = errorMessage(e)
   } finally {
     busy.value = false
+  }
+}
+
+async function scanIdentity() {
+  error.value = ''
+  scanning.value = true
+  try {
+    const mod = await import('@tauri-apps/plugin-barcode-scanner')
+    let permission = await mod.checkPermissions()
+    if (permission !== 'granted') permission = await mod.requestPermissions()
+    if (permission !== 'granted') {
+      throw new Error('未获得相机权限，请在系统设置中允许后重试')
+    }
+
+    const result = await Promise.race([
+      mod.scan({ windowed: true, formats: [mod.Format.QRCode] }),
+      new Promise<never>((_, reject) =>
+        window.setTimeout(() => reject(new Error('无法启动相机，请检查权限，或改用粘贴身份串')), 15000),
+      ),
+    ])
+    const raw = (result.content ?? '').trim()
+    const identity = raw.replace(/^knot:\/\/identity\//i, '').replace(/^knot:/i, '').trim()
+    if (!identity.startsWith('knot1')) {
+      throw new Error('二维码内容不是有效的 Knot 身份串')
+    }
+
+    identityInput.value = identity
+    await importIdentity()
+  } catch (e) {
+    const message = errorMessage(e)
+    if (!/cancel/i.test(message)) error.value = message
+  } finally {
+    scanning.value = false
   }
 }
 
@@ -102,6 +138,19 @@ async function importIdentity() {
       </div>
 
       <div v-else class="pane">
+        <button
+          v-if="canScan"
+          class="scan-btn"
+          :disabled="scanning || busy"
+          @click="scanIdentity"
+        >
+          <ScanLine :size="16" />
+          {{ scanning ? '正在打开相机…' : '扫码登录' }}
+        </button>
+        <p v-if="canScan" class="scan-hint">
+          在电脑上打开 Knot → 设置 → 生成登录二维码，然后扫描
+        </p>
+
         <label class="label">身份串</label>
         <textarea
           v-model="identityInput"
@@ -279,6 +328,33 @@ h1 {
   color: var(--text-soft);
   line-height: 2;
   font-size: 12.5px;
+}
+
+.scan-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.scan-btn:disabled {
+  opacity: 0.6;
+}
+
+.scan-hint {
+  margin: 0 0 16px;
+  font-size: 11.5px;
+  color: var(--text-faint);
+  text-align: center;
+  line-height: 1.6;
 }
 
 .label {

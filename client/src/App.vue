@@ -40,6 +40,7 @@ import UnlockPanel from './components/UnlockPanel.vue'
 import EmptyState from './components/EmptyState.vue'
 import Onboarding from './components/Onboarding.vue'
 import ShortcutsDialog from './components/ShortcutsDialog.vue'
+import IdentityQrDialog from './components/IdentityQrDialog.vue'
 import BackupDialog from './components/BackupDialog.vue'
 
 const session = useSession()
@@ -76,6 +77,7 @@ const showMembers = ref(false)
 const showOrgSettings = ref(false)
 const showTrash = ref(false)
 const showShortcuts = ref(false)
+const showIdentityQr = ref(false)
 const showOnboarding = ref(false)
 const selectMode = ref(false)
 const selectedIds = ref<string[]>([])
@@ -461,6 +463,7 @@ function closeAllModals() {
   showTrash.value = false
   showShortcuts.value = false
   showOnboarding.value = false
+  showIdentityQr.value = false
 }
 
 function onGlobalKey(event: KeyboardEvent) {
@@ -1360,6 +1363,7 @@ async function logout() {
         <button class="submit secondary" @click="copy(session.identity?.identity ?? '', '身份串已复制')">
           复制身份串
         </button>
+        <button class="submit secondary" @click="showIdentityQr = true">生成登录二维码</button>
         <button class="submit secondary" @click="copy(session.identity?.account_id ?? '', '账号 ID 已复制')">
           复制账号 ID
         </button>
@@ -1416,6 +1420,13 @@ async function logout() {
   />
 
   <ShortcutsDialog v-if="showShortcuts" :mac="isMac" @close="showShortcuts = false" />
+
+  <IdentityQrDialog
+    v-if="showIdentityQr && session.identity"
+    :identity="session.identity.identity"
+    :account-id="session.identity.account_id"
+    @close="showIdentityQr = false"
+  />
 
   <BackupDialog
     v-if="backupMode"

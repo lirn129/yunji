@@ -266,5 +266,17 @@ export async function downloadBlob(orgId: string, blobId: string): Promise<strin
 export function errorMessage(error: unknown): string {
   if (error instanceof ApiError) return `${error.message}（${error.status}）`
   if (error instanceof Error) return error.message
+  if (typeof error === 'string') return error
+  if (error && typeof error === 'object') {
+    const record = error as { message?: unknown; code?: unknown; error?: unknown }
+    if (typeof record.message === 'string') return record.message
+    if (typeof record.error === 'string') return record.error
+    if (typeof record.code === 'string') return record.code
+    try {
+      return JSON.stringify(error)
+    } catch {
+      return '未知错误'
+    }
+  }
   return String(error)
 }

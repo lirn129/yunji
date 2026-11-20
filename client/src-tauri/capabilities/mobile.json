@@ -1,0 +1,18 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "mobile",
+  "description": "移动端扫码权限",
+  "platforms": [
+    "android",
+    "iOS"
+  ],
+  "permissions": [
+    "barcode-scanner:default"
+  ],
+  "windows": [
+    "main"
+  ],
+  "webviews": [
+    "main"
+  ]
+}
