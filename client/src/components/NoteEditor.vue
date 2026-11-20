@@ -1,18 +1,18 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { open, save } from '@tauri-apps/plugin-dialog'
-import { openUrl } from '@tauri-apps/plugin-opener'
 import type { Attachment, ItemRow, ItemScope, NotePayload } from '../lib/types'
 import { api, downloadBlob, errorMessage, uploadBlob } from '../lib/api'
 import { b64ToBlobUrl, formatSize, isImageMime, mimeFromName } from '../lib/files'
-import { renderMarkdown } from '../lib/markdown'
 import { useSession } from '../stores/session'
 import { useEditLock } from '../lib/editLock'
 import ItemPermissions from './ItemPermissions.vue'
 import ItemHistory from './ItemHistory.vue'
 import PasswordMenu from './PasswordMenu.vue'
 import LockConfirm from './LockConfirm.vue'
+// Milkdown 体积较大，按需加载，避免拖慢启动
+const MarkdownEditor = defineAsyncComponent(() => import('./MarkdownEditor.vue'))
 
 const props = defineProps<{ item: ItemRow }>()
 const session = useSession()
@@ -39,19 +39,7 @@ const saved = ref(true)
 const confirming = ref(false)
 const attaching = ref(false)
 const attachmentError = ref('')
-// 默认渲染 Markdown；空白笔记才直接进源码，避免空白页无从下手
-const mode = ref<'edit' | 'preview'>(draft.body.trim() ? 'preview' : 'edit')
-const bodyEl = ref<HTMLTextAreaElement | null>(null)
 
-async function showSource() {
-  mode.value = 'edit'
-  await nextTick()
-  bodyEl.value?.focus()
-}
-
-function showPreview() {
-  mode.value = 'preview'
-}
 const tagInput = ref('')
 const thumbs = reactive<Record<string, string>>({})
 const zoom = ref<{ attachment: Attachment; url: string } | null>(null)
@@ -59,8 +47,6 @@ const showAcl = ref(false)
 const showHistory = ref(false)
 const showLock = ref(false)
 let timer: number | undefined
-
-const previewHtml = computed(() => renderMarkdown(draft.body))
 
 const imageAttachments = computed(() =>
   (draft.attachments ?? []).filter((a) => isImageMime(a.mime ?? mimeFromName(a.name))),
@@ -144,15 +130,6 @@ function removeTag(tag: string) {
   if (readOnly.value) return requestUnlock()
   draft.tags = draft.tags.filter((t) => t !== tag)
   scheduleSave()
-}
-
-function onPreviewClick(event: MouseEvent) {
-  const target = event.target as HTMLElement
-  if (target.tagName !== 'A') return
-  const href = target.getAttribute('href')
-  if (!href) return
-  event.preventDefault()
-  if (/^https?:\/\//i.test(href)) void openUrl(href)
 }
 
 async function loadThumb(attachment: Attachment) {
@@ -273,16 +250,6 @@ onBeforeUnmount(() => {
       <span class="state">{{ saved ? '已保存' : '编辑中…' }}</span>
       <span v-if="item.dirty" class="dirty">待同步</span>
 
-      <button
-        v-if="mode === 'preview'"
-        class="source-link"
-        title="查看/编辑 Markdown 源码"
-        @click="showSource"
-      >
-        &lt;/&gt; 源码
-      </button>
-      <button v-else class="source-link active" @click="showPreview">预览</button>
-
       <button class="pin-toggle" :class="{ on: draft.pinned }" @click="togglePin">
         {{ draft.pinned ? '📌 已置顶' : '📌 置顶' }}
       </button>
@@ -334,18 +301,12 @@ onBeforeUnmount(() => {
       />
     </div>
 
-    <textarea
-      v-if="mode === 'edit'"
-      ref="bodyEl"
+    <MarkdownEditor
       v-model="draft.body"
-      class="body"
-      placeholder="开始写点什么…支持 Markdown，可切到「预览」查看效果"
-      spellcheck="false"
       :readonly="readOnly"
-      @input="scheduleSave"
-      @beforeinput="blockEdit"
+      @update:model-value="scheduleSave"
+      @request-unlock="requestUnlock"
     />
-    <div v-else class="preview markdown-body" @click="onPreviewClick" v-html="previewHtml" />
 
     <div class="attach">
       <div class="attach-head">
@@ -431,25 +392,6 @@ onBeforeUnmount(() => {
 .dirty {
   font-size: 12px;
   color: var(--text-faint);
-}
-
-.source-link {
-  font-size: 11px;
-  color: var(--text-faint);
-  padding: 4px 7px;
-  border-radius: 6px;
-  opacity: 0.75;
-}
-
-.source-link:hover {
-  opacity: 1;
-  background: var(--bg-hover);
-  color: var(--text-soft);
-}
-
-.source-link.active {
-  color: var(--accent);
-  opacity: 1;
 }
 
 .meta-btn {
@@ -600,107 +542,10 @@ onBeforeUnmount(() => {
   color: var(--text-faint);
 }
 
-.body {
-  flex: 1;
-  border: none;
-  background: transparent;
-  outline: none;
-  resize: none;
-  line-height: 1.85;
-  font-size: 15px;
-  color: var(--text);
-}
-
-.preview {
-  flex: 1;
-  overflow: auto;
-  line-height: 1.8;
-  font-size: 15px;
-}
-
 .preview :deep(h1),
 .preview :deep(h2),
-.preview :deep(h3) {
-  line-height: 1.35;
-  margin: 1em 0 0.5em;
-}
-
-.preview :deep(h1) {
-  font-size: 1.6em;
-}
-
-.preview :deep(h2) {
-  font-size: 1.35em;
-}
-
-.preview :deep(h3) {
-  font-size: 1.15em;
-}
-
-.preview :deep(p) {
-  margin: 0.6em 0;
-}
-
 .preview :deep(ul),
-.preview :deep(ol) {
-  padding-left: 1.4em;
-  margin: 0.6em 0;
-}
-
-.preview :deep(blockquote) {
-  margin: 0.8em 0;
-  padding: 2px 12px;
-  border-left: 3px solid var(--border);
-  color: var(--text-soft);
-}
-
-.preview :deep(code) {
-  background: var(--bg-soft);
-  border-radius: 4px;
-  padding: 1px 5px;
-  font-size: 0.9em;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-
-.preview :deep(pre) {
-  background: var(--bg-soft);
-  border-radius: 8px;
-  padding: 12px;
-  overflow: auto;
-}
-
-.preview :deep(pre code) {
-  background: transparent;
-  padding: 0;
-}
-
-.preview :deep(a) {
-  color: var(--accent);
-  text-decoration: underline;
-}
-
-.preview :deep(table) {
-  border-collapse: collapse;
-  margin: 0.8em 0;
-}
-
 .preview :deep(th),
-.preview :deep(td) {
-  border: 1px solid var(--border);
-  padding: 4px 10px;
-}
-
-.preview :deep(img) {
-  max-width: 100%;
-  border-radius: 8px;
-}
-
-.preview :deep(hr) {
-  border: none;
-  border-top: 1px solid var(--border);
-  margin: 1.2em 0;
-}
-
 .attach {
   border-top: 1px solid var(--border);
   padding-top: 10px;

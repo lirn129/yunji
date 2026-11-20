@@ -130,7 +130,13 @@ function previewOf(item: ItemRow): string {
     const left = list.filter((i) => !i.done).length
     return list.length === 0 ? '空清单' : `剩余 ${left} / 共 ${list.length}`
   }
-  return (parsed.body ?? '').replace(/\s+/g, ' ').slice(0, 60) || '空白笔记'
+  const plain = (parsed.body ?? '')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/[*_`>~]/g, '')
+    .replace(/\[(.*?)\]\(.*?\)/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return plain.slice(0, 60) || '空白笔记'
 }
 
 function shortDate(iso: string): string {
