@@ -4,12 +4,13 @@ mod store;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 
 pub struct AppState {
     data_dir: PathBuf,
     db: Mutex<rusqlite::Connection>,
     identity: Mutex<Option<String>>,
+    events: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
 }
 
 impl AppState {
@@ -248,6 +249,7 @@ fn invite_parse(invite: String) -> Result<crypto::InviteInfo, String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             if cfg!(debug_assertions) {
                 app.handle().plugin(
@@ -269,6 +271,7 @@ pub fn run() {
                 data_dir,
                 db: Mutex::new(conn),
                 identity: Mutex::new(identity),
+                events: Mutex::new(None),
             });
             Ok(())
         })
@@ -296,6 +299,13 @@ pub fn run() {
             invite_create,
             invite_parse,
             http_request,
+            seal_blob,
+            open_blob,
+            read_file,
+            save_file,
+            http_binary,
+            start_events,
+            stop_events,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -338,4 +348,166 @@ async fn http_request(
     let status = response.status().as_u16();
     let text = response.text().await.map_err(|e| format!("读取响应失败: {e}"))?;
     Ok(HttpResponse { status, body: text })
+}
+
+
+// ------------------------------------------------------------- attachments
+
+#[derive(serde::Serialize)]
+pub struct FilePayload {
+    pub name: String,
+    pub size: u64,
+    pub data: String,
+}
+
+#[tauri::command]
+fn seal_blob(omk: String, blob_id: String, data: String) -> Result<String, String> {
+    let raw = crypto::b64_decode(&data)?;
+    Ok(crypto::b64_encode(&crypto::seal_blob(&omk, &blob_id, &raw)?))
+}
+
+#[tauri::command]
+fn open_blob(omk: String, blob_id: String, data: String) -> Result<String, String> {
+    let raw = crypto::b64_decode(&data)?;
+    let plain = crypto::open_blob(&omk, &blob_id, &raw)?;
+    Ok(crypto::b64_encode(&plain))
+}
+
+#[tauri::command]
+fn read_file(path: String) -> Result<FilePayload, String> {
+    const MAX: u64 = 100 * 1024 * 1024;
+    let meta = std::fs::metadata(&path).map_err(|e| format!("读取文件失败: {e}"))?;
+    if meta.len() > MAX {
+        return Err("文件超过 100 MiB 限制".into());
+    }
+    let bytes = std::fs::read(&path).map_err(|e| format!("读取文件失败: {e}"))?;
+    let name = std::path::Path::new(&path)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file".into());
+    Ok(FilePayload { name, size: bytes.len() as u64, data: crypto::b64_encode(&bytes) })
+}
+
+#[tauri::command]
+fn save_file(path: String, data: String) -> Result<(), String> {
+    let bytes = crypto::b64_decode(&data)?;
+    std::fs::write(&path, bytes).map_err(|e| format!("写入文件失败: {e}"))
+}
+
+// ------------------------------------------------------------ binary http
+
+#[derive(serde::Serialize)]
+pub struct BinaryResponse {
+    pub status: u16,
+    pub data: String,
+}
+
+/// 二进制上传/下载（附件密文）。返回 Base64，避免 IPC 的 JSON 序列化问题。
+#[tauri::command]
+async fn http_binary(
+    method: String,
+    url: String,
+    body: Option<String>,
+    headers: std::collections::HashMap<String, String>,
+) -> Result<BinaryResponse, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(300))
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))?;
+
+    let parsed = reqwest::Method::from_bytes(method.as_bytes())
+        .map_err(|_| format!("非法 HTTP 方法: {method}"))?;
+
+    let mut request = client.request(parsed, &url);
+    for (key, value) in headers {
+        request = request.header(key, value);
+    }
+    if let Some(payload) = body {
+        request = request.body(crypto::b64_decode(&payload)?);
+    }
+
+    let response = request.send().await.map_err(|e| format!("网络请求失败: {e}"))?;
+    let status = response.status().as_u16();
+    let bytes = response.bytes().await.map_err(|e| format!("读取响应失败: {e}"))?;
+    Ok(BinaryResponse { status, data: crypto::b64_encode(&bytes) })
+}
+
+// ------------------------------------------------------------------- sse
+
+async fn stream_events(
+    app: tauri::AppHandle,
+    server: String,
+    org_id: String,
+    token: String,
+    since: i64,
+) -> Result<(), String> {
+    use futures_util::StreamExt;
+
+    let client = reqwest::Client::new();
+    let response = client
+        .get(format!("{server}/v1/events?orgId={org_id}&since={since}"))
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Accept", "text/event-stream")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if !response.status().is_success() {
+        return Err(format!("SSE 连接失败: {}", response.status()));
+    }
+
+    let mut stream = response.bytes_stream();
+    let mut buffer = String::new();
+
+    while let Some(chunk) = stream.next().await {
+        let bytes = chunk.map_err(|e| e.to_string())?;
+        buffer.push_str(&String::from_utf8_lossy(&bytes));
+
+        while let Some(index) = buffer.find("\n\n") {
+            let block: String = buffer.drain(..index + 2).collect();
+            for line in block.lines() {
+                if let Some(data) = line.strip_prefix("data:") {
+                    let _ = app.emit("knot-change", data.trim().to_string());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 启动组织变更订阅（后台常驻，断线 3 秒重连）。
+#[tauri::command]
+fn start_events(
+    org_id: String,
+    since: i64,
+    server: String,
+    token: String,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let mut guard = state.events.lock().map_err(|_| "事件锁损坏".to_string())?;
+    if let Some(handle) = guard.take() {
+        handle.abort();
+    }
+
+    let handle = tauri::async_runtime::spawn(async move {
+        loop {
+            if let Err(error) = stream_events(app.clone(), server.clone(), org_id.clone(), token.clone(), since).await {
+                let _ = app.emit("knot-events-error", error);
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        }
+    });
+
+    *guard = Some(handle);
+    Ok(())
+}
+
+#[tauri::command]
+fn stop_events(state: State<'_, AppState>) -> Result<(), String> {
+    let mut guard = state.events.lock().map_err(|_| "事件锁损坏".to_string())?;
+    if let Some(handle) = guard.take() {
+        handle.abort();
+    }
+    Ok(())
 }

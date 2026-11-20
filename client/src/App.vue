@@ -20,6 +20,7 @@ const showInvite = ref(false)
 const showSettings = ref(false)
 const showMembers = ref(false)
 
+const query = ref('')
 const orgName = ref('')
 const joinText = ref('')
 const inviteText = ref('')
@@ -65,6 +66,27 @@ function titleOf(item: ItemRow): string {
     return '未命名'
   }
 }
+
+function searchable(item: ItemRow): string {
+  try {
+    const parsed = JSON.parse(item.payload) as {
+      title?: string
+      body?: string
+      items?: Array<{ text: string }>
+    }
+    return [parsed.title ?? '', parsed.body ?? '', ...(parsed.items ?? []).map((i) => i.text)]
+      .join(' ')
+      .toLowerCase()
+  } catch {
+    return ''
+  }
+}
+
+const filteredItems = computed(() => {
+  const q = query.value.trim().toLowerCase()
+  if (!q) return session.items
+  return session.items.filter((item) => searchable(item).includes(q))
+})
 
 function previewOf(item: ItemRow): string {
   try {
@@ -219,9 +241,14 @@ async function logout() {
         <button class="primary-soft" @click="session.newItem('todo')">＋ 待办</button>
       </div>
 
+      <div class="search-row">
+        <input v-model="query" class="search" placeholder="搜索标题、正文、待办…" />
+        <span v-if="query" class="search-count">{{ filteredItems.length }}/{{ session.items.length }}</span>
+      </div>
+
       <div class="items">
         <button
-          v-for="item in session.items"
+          v-for="item in filteredItems"
           :key="item.item_id"
           class="item"
           :class="{ active: item.item_id === session.selectedItemId }"
@@ -238,6 +265,7 @@ async function logout() {
           </span>
         </button>
         <p v-if="session.items.length === 0" class="empty-hint">这里还没有内容</p>
+        <p v-else-if="filteredItems.length === 0" class="empty-hint">没有匹配「{{ query }}」的内容</p>
       </div>
 
       <footer>
@@ -552,6 +580,32 @@ h2 {
   background: var(--accent-soft);
   color: var(--accent);
   font-size: 13px;
+}
+
+.search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 14px 10px;
+}
+
+.search {
+  flex: 1;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.search:focus {
+  border-color: var(--accent);
+}
+
+.search-count {
+  font-size: 11px;
+  color: var(--text-faint);
 }
 
 .items {

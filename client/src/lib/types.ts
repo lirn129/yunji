@@ -33,10 +33,18 @@ export interface TodoEntry {
   due?: string | null
 }
 
+export interface Attachment {
+  id: string
+  name: string
+  size: number
+  mime?: string
+}
+
 export interface NotePayload {
   title: string
   body: string
   tags: string[]
+  attachments?: Attachment[]
 }
 
 export interface TodoPayload {

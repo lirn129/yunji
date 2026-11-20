@@ -1,4 +1,11 @@
 ﻿using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
+using Org.BouncyCastle.Crypto.Digests;
+using Org.BouncyCastle.Crypto.Engines;
+using Org.BouncyCastle.Crypto.Generators;
+using Org.BouncyCastle.Crypto.Modes;
+using Org.BouncyCastle.Crypto.Parameters;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Knot.Core.Crypto;
@@ -11,11 +18,13 @@ using Org.BouncyCastle.Crypto.Signers;
 //   dotnet run -- <seedHex> <server> changes <orgId>
 //   dotnet run -- <seedHex> <server> whoami
 
-var seedHex = args[0];
+var seedInput = args[0];
 var server = args[1];
 var command = args[2];
 
-var seed = Convert.FromHexString(seedHex);
+var seed = seedInput.StartsWith("knot1", StringComparison.Ordinal)
+    ? Identity.Decode(seedInput)
+    : Convert.FromHexString(seedInput);
 var keys = Identity.Derive(seed);
 var identity = Identity.Encode(seed);
 Console.WriteLine($"identity = {identity}");
@@ -87,6 +96,46 @@ switch (command)
         Console.WriteLine($"nextCursor = {doc.RootElement.GetProperty("nextCursor")}");
         break;
     }
+    case "put-item":
+    {
+        // 模拟「另一台设备」按 CRYPTO.md 的格式加密并写入一条笔记
+        var orgId = args[3];
+        var omk = Convert.FromBase64String(args[4]);
+        var title = args.Length > 5 ? args[5] : "来自另一台设备";
+        var itemId = Guid.NewGuid().ToString();
+
+        var payload = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            title,
+            body = "这条记录由 smoke-cli 加密写入，用来验证实时同步。",
+            tags = Array.Empty<string>(),
+        });
+
+        var aad = Encoding.UTF8.GetBytes($"{itemId}|note");
+        var wrapKey = Hkdf(omk, "knot/org/wrap/v1");
+        var itemKey = RandomNumberGenerator.GetBytes(32);
+        var wrapped = AesGcmSeal(wrapKey, itemKey, aad);
+        var sealedBlob = AesGcmSeal(itemKey, payload, aad);
+
+        var request = new HttpRequestMessage(HttpMethod.Put, $"/v1/orgs/{orgId}/items/{itemId}")
+        {
+            Content = JsonContent.Create(new
+            {
+                type = "note",
+                deleted = false,
+                keyVersion = 1,
+                wrappedKey = Convert.ToBase64String(wrapped),
+                nonce = Convert.ToBase64String(sealedBlob[..12]),
+                ciphertext = Convert.ToBase64String(sealedBlob[12..]),
+            }),
+        };
+        request.Headers.TryAddWithoutValidation("If-Match", "0");
+
+        var response = await http.SendAsync(request);
+        Console.WriteLine($"status = {(int)response.StatusCode}");
+        Console.WriteLine(await response.Content.ReadAsStringAsync());
+        break;
+    }
     case "keyring":
     {
         var res = await http.GetAsync("/v1/me/keyring");
@@ -99,3 +148,28 @@ switch (command)
 }
 
 return 0;
+
+
+static byte[] Hkdf(byte[] ikm, string info)
+{
+    var generator = new HkdfBytesGenerator(new Sha256Digest());
+    generator.Init(new HkdfParameters(ikm, null, Encoding.UTF8.GetBytes(info)));
+    var output = new byte[32];
+    generator.GenerateBytes(output, 0, output.Length);
+    return output;
+}
+
+static byte[] AesGcmSeal(byte[] key, byte[] plaintext, byte[] aad)
+{
+    var nonce = RandomNumberGenerator.GetBytes(12);
+    var cipher = new GcmBlockCipher(new AesEngine());
+    cipher.Init(true, new AeadParameters(new KeyParameter(key), 128, nonce, aad));
+    var output = new byte[cipher.GetOutputSize(plaintext.Length)];
+    var written = cipher.ProcessBytes(plaintext, 0, plaintext.Length, output, 0);
+    cipher.DoFinal(output, written);
+
+    var result = new byte[12 + output.Length];
+    nonce.CopyTo(result, 0);
+    output.CopyTo(result, 12);
+    return result;
+}

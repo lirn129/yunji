@@ -201,6 +201,39 @@ export const api = {
     request(`/v1/me/keyring/${orgId}`, { method: 'PUT', body: { wrapped } }),
 }
 
+export function getAccessToken(): string | null {
+  return accessToken
+}
+
+/** 附件密文上传（二进制经 Rust 转发）。 */
+export async function uploadBlob(orgId: string, blobId: string, sealedB64: string): Promise<void> {
+  const token = accessToken ?? ''
+  const res = await invoke<{ status: number; data: string }>('http_binary', {
+    method: 'POST',
+    url: `${serverUrl()}/v1/orgs/${orgId}/blobs`,
+    body: sealedB64,
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'X-Blob-Id': blobId,
+      Authorization: `Bearer ${token}`,
+    },
+  })
+  if (res.status >= 400) throw new ApiError(res.status, 'blob_upload', `附件上传失败（${res.status}）`)
+}
+
+/** 下载附件密文，返回 Base64。 */
+export async function downloadBlob(orgId: string, blobId: string): Promise<string> {
+  const token = accessToken ?? ''
+  const res = await invoke<{ status: number; data: string }>('http_binary', {
+    method: 'GET',
+    url: `${serverUrl()}/v1/orgs/${orgId}/blobs/${blobId}`,
+    body: null,
+    headers: { Authorization: `Bearer ${token}` },
+  })
+  if (res.status >= 400) throw new ApiError(res.status, 'blob_download', `附件下载失败（${res.status}）`)
+  return res.data
+}
+
 export function errorMessage(error: unknown): string {
   if (error instanceof ApiError) return `${error.message}（${error.status}）`
   if (error instanceof Error) return error.message

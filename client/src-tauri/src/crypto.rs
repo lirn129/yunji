@@ -54,7 +54,7 @@ pub fn b64_decode(data: &str) -> Result<Vec<u8>, String> {
     STANDARD.decode(data).map_err(|e| format!("Base64 解码失败: {e}"))
 }
 
-fn hkdf32(ikm: &[u8], info: &str) -> Result<[u8; 32], String> {
+pub fn hkdf32(ikm: &[u8], info: &str) -> Result<[u8; 32], String> {
     let hk = Hkdf::<Sha256>::new(None, ikm);
     let mut okm = [0u8; 32];
     hk.expand(info.as_bytes(), &mut okm)
@@ -68,7 +68,7 @@ fn random_bytes<const N: usize>() -> [u8; N] {
     buf
 }
 
-fn aes_encrypt(key: &[u8], plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>, String> {
+pub fn aes_encrypt(key: &[u8], plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>, String> {
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| format!("AES 初始化失败: {e}"))?;
     let nonce_bytes = random_bytes::<12>();
     let ciphertext = cipher
@@ -80,7 +80,7 @@ fn aes_encrypt(key: &[u8], plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>, Stri
     Ok(out)
 }
 
-fn aes_decrypt(key: &[u8], data: &[u8], aad: &[u8]) -> Result<Vec<u8>, String> {
+pub fn aes_decrypt(key: &[u8], data: &[u8], aad: &[u8]) -> Result<Vec<u8>, String> {
     if data.len() < 12 + 16 {
         return Err("密文长度不合法".into());
     }
@@ -323,6 +323,24 @@ pub fn open_item(
 }
 
 // -------------------------------------------------------------------- vault
+
+/// 组织子密钥：hkdf(OMK, "knot/org/{tag}/v1")
+pub fn subkey(omk: &[u8], tag: &str) -> Result<[u8; 32], String> {
+    hkdf32(omk, &format!("knot/org/{tag}/v1"))
+}
+
+/// 附件加密：key = subkey("blob")，AAD = blob_id。
+pub fn seal_blob(omk_b64: &str, blob_id: &str, data: &[u8]) -> Result<Vec<u8>, String> {
+    let omk = b64_decode(omk_b64)?;
+    let key = subkey(&omk, "blob")?;
+    aes_encrypt(&key, data, blob_id.as_bytes())
+}
+
+pub fn open_blob(omk_b64: &str, blob_id: &str, sealed: &[u8]) -> Result<Vec<u8>, String> {
+    let omk = b64_decode(omk_b64)?;
+    let key = subkey(&omk, "blob")?;
+    aes_decrypt(&key, sealed, blob_id.as_bytes())
+}
 
 /// 本地库字段加密（vault key 派生自体身份串）。
 pub fn seal_local(vault_key: &[u8], plaintext: &[u8]) -> Result<String, String> {

@@ -5,7 +5,9 @@
 - 没有注册、没有邮箱、没有密码：一串 `knot1...` 身份串既是账号也是恢复码
 - 组织内多人协作，邀请串直通入组，无需对方在线
 - 笔记/待办在客户端加密，服务端只见密文
-- 离线优先，多设备增量同步，冲突保留副本
+- 离线优先，多设备增量同步（SSE 实时推送 + 60 秒兜底轮询），冲突自动保留副本
+- 附件端到端加密上传（OMK 子密钥 + AAD 绑定 blob_id）
+- 本地全文搜索（标题 / 正文 / 待办项）
 - 一套 Tauri 2 + Vue 3 代码覆盖 macOS / Windows / Linux / Android / iOS
 - 服务端 .NET 10 + PostgreSQL（可选 SQLite 单机档）
 
@@ -17,7 +19,7 @@ server/
   src/Knot.Core/ 领域实体 + 身份/签名原语（BouncyCastle）
   src/Knot.Data/ EF Core（Npgsql / Sqlite，含迁移）
   src/Knot.Api/  Minimal API + JWT + SSE + 限流
-  tests/         xUnit：密码学、鉴权、组织、同步、冲突、密钥环（28 项）
+  tests/         xUnit：密码学、鉴权、组织、同步、冲突、密钥环、附件（32 项）
   tools/         测试向量生成器、冒烟 CLI
 client/
   src/           Vue 3 + TS + Pinia 界面与同步引擎
@@ -64,7 +66,7 @@ npm run tauri build              # 出安装包
 ## 测试
 
 ```bash
-dotnet test Knot.slnx                              # 28 项服务端测试
+dotnet test Knot.slnx                              # 32 项服务端测试
 cd client/src-tauri && cargo test --lib            # 6 项密码学/存储测试
 cd client && npm run build                         # 前端类型检查 + 构建
 ```
@@ -82,6 +84,7 @@ cd client && npm run build                         # 前端类型检查 + 构建
 | 条目 | 每条独立 AES-256-GCM 密钥，OMK 派生 wrap key 包裹，AAD 绑定 item_id+type |
 | 邀请 | `kni1.org.secret.blob`，blob 内含 OMK，服务端只存 secret 的 SHA-256 |
 | 换设备 | OMK 用身份公钥做 X25519 密封盒托管到服务端，服务端不可解 |
+| 附件 | AES-256-GCM(subkey(OMK,"blob"))，AAD=blob_id，服务端只存密文 |
 | 本地库 | payload 落盘前 AES-256-GCM(vault_key)；后续升级 SQLCipher |
 | 网络 | 所有请求由 Rust(reqwest) 发起，令牌不暴露给页面脚本 |
 
@@ -102,5 +105,6 @@ cd client && npm run build                         # 前端类型检查 + 构建
 - 身份串泄露 = 账号失守，无法找回；请离线备份
 - 移除成员后若不轮换 OMK，其历史数据仍可解密（响应头会提示 `X-Recommend-Key-Rotation`）
 - 服务端可见元数据：谁在何时改了哪条、密文大小
-- 搜索目前是本地明文内存过滤，M6 做盲索引
-- 实时同步当前为「打开组织/手动同步」+ SSE 端点（客户端尚未接入 SSE）
+- 搜索目前是客户端内存过滤，M6 做盲索引（密文可搜）
+- SSE 断线期间的空窗由 60 秒轮询补齐；水平扩展时需把进程内广播换成 Redis/NATS
+- 附件孤儿文件（条目删除后）暂由清理任务 30 天后处理，尚未自动化

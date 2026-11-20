@@ -1,10 +1,16 @@
 import { defineStore } from 'pinia'
 import { invoke } from '@tauri-apps/api/core'
-import { api, clearTokens, errorMessage, login, platform } from '../lib/api'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { api, clearTokens, errorMessage, getAccessToken, login, platform, serverUrl } from '../lib/api'
 import { syncOrg } from '../lib/sync'
 import type { IdentityInfo, ItemRow, NotePayload, OrgRow, TodoPayload } from '../lib/types'
 
 const DEVICE_NAME = `Knot · ${platform()}`
+
+let unlistenChange: UnlistenFn | undefined
+let unlistenError: UnlistenFn | undefined
+let syncTimer: number | undefined
+let pollTimer: number | undefined
 
 function emptyNote(): NotePayload {
   return { title: '', body: '', tags: [] }
@@ -132,6 +138,7 @@ export const useSession = defineStore('session', {
     },
 
     async logout() {
+      await this.stopRealtime()
       clearTokens()
       await invoke('identity_logout')
       this.$reset()
@@ -225,7 +232,51 @@ export const useSession = defineStore('session', {
       this.currentOrgId = orgId
       this.selectedItemId = ''
       await this.reloadItems()
+      await this.startRealtime()
       this.sync().catch(() => undefined)
+    },
+
+    /** SSE 订阅 + 60 秒兜底轮询；事件到达后 700ms 合并触发一次同步。 */
+    async startRealtime() {
+      await this.stopRealtime()
+      const org = this.currentOrg
+      const token = getAccessToken()
+      if (!org || !token) return
+
+      try {
+        await invoke('start_events', {
+          orgId: org.org_id,
+          since: org.cursor,
+          server: serverUrl(),
+          token,
+        })
+        unlistenChange = await listen<string>('knot-change', () => {
+          window.clearTimeout(syncTimer)
+          syncTimer = window.setTimeout(() => void this.sync(), 700)
+        })
+        unlistenError = await listen<string>('knot-events-error', (event) => {
+          this.status = `实时连接中断：${event.payload}（自动重连中）`
+        })
+      } catch (error) {
+        this.status = `实时同步不可用：${errorMessage(error)}`
+      }
+
+      pollTimer = window.setInterval(() => void this.sync(), 60_000)
+    },
+
+    async stopRealtime() {
+      window.clearTimeout(syncTimer)
+      window.clearInterval(pollTimer)
+      pollTimer = undefined
+      unlistenChange?.()
+      unlistenError?.()
+      unlistenChange = undefined
+      unlistenError = undefined
+      try {
+        await invoke('stop_events')
+      } catch {
+        // 忽略：可能尚未启动
+      }
     },
 
     async reloadItems() {

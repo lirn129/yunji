@@ -52,6 +52,20 @@ async function applyRemote(org: OrgRow, remote: RemoteItem): Promise<void> {
   const payload = await openRemote(org, remote)
   if (payload === null) return
 
+  // 本地有未推送的修改时，先把本地版本存为冲突副本，避免丢数据
+  if (local?.dirty && local.rev !== remote.rev) {
+    await invoke('item_save', {
+      item: {
+        ...local,
+        item_id: crypto.randomUUID(),
+        payload: withConflictTitle(local.payload, '冲突副本'),
+        rev: 0,
+        dirty: true,
+        updated_at: now(),
+      },
+    })
+  }
+
   await invoke('item_save', {
     item: {
       item_id: remote.itemId,
