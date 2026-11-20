@@ -90,6 +90,7 @@ async function runImport() {
           备份包含该组织的全部笔记、待办与附件，并用你设置的密码加密。
           文件可以交给任何账号恢复；拿到文件和密码的人即可看到全部内容。
           忘记密码将无法恢复。
+          注意：恢复后内容归恢复者所有——原始作者、创建时间、权限规则与修改历史都不会保留。
         </p>
         <label class="field-label">备份密码（至少 8 位）</label>
         <input v-model="password" class="field" type="password" autofocus />
@@ -107,6 +108,7 @@ async function runImport() {
         <p class="tip">
           选择一个 <code>.knotorg</code> 备份文件，输入备份时设置的密码。
           恢复会新建一个组织（当前账号成为创建者），不会影响已有组织。
+          恢复后的条目默认「所有成员可读可改」，如需限制请在恢复后重新设置权限。
         </p>
         <button class="pick" :disabled="busy" @click="pickFile">
           {{ fileName || '选择备份文件…' }}
