@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useSession } from './stores/session'
 import { api, errorMessage, serverUrl, setServerUrl } from './lib/api'
 import { exportArchive, exportPlaintext } from './lib/export'
+import { sortMembers } from './lib/members'
 import type { InviteRow, ItemRow, OrgDetail, TodoView } from './lib/types'
 import SetupView from './components/SetupView.vue'
 import NoteEditor from './components/NoteEditor.vue'
@@ -220,7 +221,7 @@ async function loadMembers() {
   modalError.value = ''
   try {
     const res = await api.orgDetail(session.currentOrgId)
-    members.value = res.data.members
+    members.value = sortMembers(res.data.members)
   } catch (error) {
     modalError.value = errorMessage(error)
   }
@@ -776,7 +777,10 @@ async function logout() {
       <li v-for="m in members" :key="m.accountId">
         <span class="avatar small">{{ (m.displayName || m.accountId).slice(0, 1).toUpperCase() }}</span>
         <span class="member-main">
-          <span>{{ m.displayName || '匿名成员' }}</span>
+          <span>
+            {{ m.displayName || '匿名成员' }}
+            <span v-if="m.accountId === session.identity?.account_id" class="self-tag">（我）</span>
+          </span>
           <span class="mono">{{ m.accountId.slice(0, 6) }}…{{ m.accountId.slice(-4) }}</span>
         </span>
         <select
@@ -1691,6 +1695,11 @@ h2 {
   gap: 2px;
   flex: 1;
   min-width: 0;
+}
+
+.self-tag {
+  font-size: 11px;
+  color: var(--text-faint);
 }
 
 .role-select {

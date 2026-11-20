@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { api, errorMessage } from '../lib/api'
 import type { AclRule, ItemRow, OrgDetail } from '../lib/types'
 import { useSession } from '../stores/session'
+import { sortMembers } from '../lib/members'
 
 const props = defineProps<{ item: ItemRow }>()
 const emit = defineEmits<{ close: [] }>()
@@ -29,7 +30,7 @@ interface CustomBits {
 const custom = reactive<Record<string, CustomBits>>({})
 
 const manageableMembers = computed(() =>
-  members.value.filter((m) => m.role !== 'owner' && m.accountId !== createdBy.value),
+  sortMembers(members.value.filter((m) => m.role !== 'owner' && m.accountId !== createdBy.value)),
 )
 
 function setBits(target: CustomBits, bits: Partial<CustomBits>) {
