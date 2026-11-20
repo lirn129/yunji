@@ -7,9 +7,10 @@ import { formatMetaTime, loadItemMeta } from '../lib/meta'
 import { useEditLock } from '../lib/editLock'
 import ItemPermissions from './ItemPermissions.vue'
 import ItemHistory from './ItemHistory.vue'
-import { EyeOff, Globe, History, KeyRound, Lock, Pin, ShieldCheck, Trash2, Unlock } from 'lucide-vue-next'
+import { EyeOff, GitMerge, Globe, History, KeyRound, Lock, Pin, ShieldCheck, Trash2, Unlock } from 'lucide-vue-next'
 import PasswordMenu from './PasswordMenu.vue'
 import LockConfirm from './LockConfirm.vue'
+import ConflictDialog from './ConflictDialog.vue'
 
 const props = defineProps<{ item: ItemRow }>()
 const session = useSession()
@@ -50,6 +51,7 @@ const showAcl = ref(false)
 const metaLine = ref('')
 const showHistory = ref(false)
 const showLock = ref(false)
+const showConflict = ref(false)
 
 function isOverdue(entry: { done: boolean; due?: string | null }): boolean {
   if (entry.done || !entry.due) return false
@@ -225,6 +227,12 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
+    <div v-if="draft.conflictOf" class="conflict-banner">
+      <GitMerge :size="15" />
+      <span>这条内容与另一台设备的修改发生冲突</span>
+      <button @click="showConflict = true">对比合并</button>
+    </div>
+
     <div v-if="editLocked" class="lock-banner">
       <template v-if="readOnly">
         <span>🔒 已锁定编辑，防止误改</span>
@@ -276,6 +284,18 @@ onBeforeUnmount(() => {
     <ItemPermissions v-if="showAcl" :item="item" @close="showAcl = false" />
     <ItemHistory v-if="showHistory" :item="item" @close="showHistory = false" />
     <LockConfirm v-if="lockConfirming" @confirm="confirmUnlock" @cancel="cancelUnlock" />
+    <ConflictDialog
+      v-if="showConflict && draft.conflictOf"
+      :item="item"
+      :original-id="draft.conflictOf"
+      @close="showConflict = false"
+      @resolved="
+        () => {
+          showConflict = false
+          session.unlockNonce += 1
+        }
+      "
+    />
     <PasswordMenu
       v-if="showLock"
       :item="item"
@@ -340,6 +360,29 @@ onBeforeUnmount(() => {
 .remove:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.conflict-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid #f3d9b8;
+  background: #fffaf2;
+  color: #8a5a1e;
+  font-size: 12px;
+}
+
+.conflict-banner button {
+  margin-left: auto;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: #f7e3c8;
+  color: #7a4a12;
+  font-size: 11.5px;
 }
 
 .lock-banner {

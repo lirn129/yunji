@@ -96,7 +96,7 @@ async function applyRemote(org: OrgRow, remote: RemoteItem): Promise<void> {
       item: {
         ...local,
         item_id: crypto.randomUUID(),
-        payload: withConflictTitle(local.payload, '冲突副本'),
+        payload: withConflictTitle(local.payload, '冲突副本', local.item_id),
         rev: 0,
         dirty: true,
         updated_at: now(),
@@ -120,10 +120,18 @@ async function applyRemote(org: OrgRow, remote: RemoteItem): Promise<void> {
   })
 }
 
-function withConflictTitle(payload: string, label: string): string {
+function withConflictTitle(payload: string, label: string, originalId?: string): string {
   try {
-    const parsed = JSON.parse(payload) as { title?: string }
+    const parsed = JSON.parse(payload) as {
+      title?: string
+      conflictOf?: string
+      conflictAt?: string
+    }
     parsed.title = `${parsed.title || '未命名'}（${label}）`
+    if (originalId) {
+      parsed.conflictOf = originalId
+      parsed.conflictAt = new Date().toISOString()
+    }
     return JSON.stringify(parsed)
   } catch {
     return payload
@@ -158,7 +166,7 @@ async function resolveConflict(org: OrgRow, local: ItemRow): Promise<void> {
     item_id: crypto.randomUUID(),
     org_id: org.org_id,
     item_type: local.item_type,
-    payload: withConflictTitle(local.payload, '冲突副本'),
+    payload: withConflictTitle(local.payload, '冲突副本', local.item_id),
     scope: local.scope ?? 'org',
     base_payload: '',
     locked: false,

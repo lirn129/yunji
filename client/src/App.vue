@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { invoke } from '@tauri-apps/api/core'
+import { save } from '@tauri-apps/plugin-dialog'
 import {
   Bell,
   CheckSquare,
@@ -7,8 +9,10 @@ import {
   FilePlus2,
   FileText,
   KeyRound,
+  ListChecks,
   ListPlus,
   ListTodo,
+  Check,
   Lock,
   Pin,
   LogIn,
@@ -73,8 +77,14 @@ const showOrgSettings = ref(false)
 const showTrash = ref(false)
 const showShortcuts = ref(false)
 const showOnboarding = ref(false)
+const selectMode = ref(false)
+const selectedIds = ref<string[]>([])
+const confirmBatchDelete = ref(false)
 const searchInput = ref<HTMLInputElement | null>(null)
 const listWidth = ref(Number(localStorage.getItem('knot.listWidth')) || 336)
+const resizing = ref(false)
+const SNAP_POINTS = [300, 336, 400, 480]
+const DEFAULT_LIST_WIDTH = 336
 const inviteQr = ref('')
 
 const isMac = /Mac|iPhone|iPad/.test(navigator.userAgent)
@@ -291,8 +301,15 @@ function applyListWidth() {
   document.documentElement.style.setProperty('--list-w', `${listWidth.value}px`)
 }
 
+function commitListWidth(width: number) {
+  listWidth.value = Math.min(560, Math.max(280, Math.round(width)))
+  applyListWidth()
+  localStorage.setItem('knot.listWidth', String(listWidth.value))
+}
+
 function startResize(event: PointerEvent) {
   event.preventDefault()
+  resizing.value = true
   const startX = event.clientX
   const startWidth = listWidth.value
 
@@ -303,9 +320,15 @@ function startResize(event: PointerEvent) {
   const onUp = () => {
     window.removeEventListener('pointermove', onMove)
     window.removeEventListener('pointerup', onUp)
-    localStorage.setItem('knot.listWidth', String(listWidth.value))
+    resizing.value = false
     document.body.style.cursor = ''
     document.body.style.userSelect = ''
+
+    // 吸附到最近的常用宽度
+    const nearest = SNAP_POINTS.reduce((best, point) =>
+      Math.abs(point - listWidth.value) < Math.abs(best - listWidth.value) ? point : best,
+    )
+    commitListWidth(Math.abs(nearest - listWidth.value) <= 32 ? nearest : listWidth.value)
   }
 
   document.body.style.cursor = 'col-resize'
@@ -313,6 +336,105 @@ function startResize(event: PointerEvent) {
   window.addEventListener('pointermove', onMove)
   window.addEventListener('pointerup', onUp)
 }
+
+function onResizerKey(event: KeyboardEvent) {
+  if (event.key === 'ArrowLeft') {
+    event.preventDefault()
+    commitListWidth(listWidth.value - 16)
+  } else if (event.key === 'ArrowRight') {
+    event.preventDefault()
+    commitListWidth(listWidth.value + 16)
+  } else if (event.key === 'Home') {
+    event.preventDefault()
+    commitListWidth(DEFAULT_LIST_WIDTH)
+  }
+}
+
+function resetListWidth() {
+  commitListWidth(DEFAULT_LIST_WIDTH)
+}
+
+async function downloadQr() {
+  if (!inviteQr.value) return
+  const target = await save({
+    title: '保存邀请二维码',
+    defaultPath: `knot-${session.currentOrg?.name ?? 'invite'}.png`,
+    filters: [{ name: 'PNG', extensions: ['png'] }],
+  })
+  if (!target) return
+  const base64 = inviteQr.value.split(',')[1] ?? ''
+  await invoke('save_file', { path: target, data: base64 })
+  flash('二维码已保存')
+}
+
+function printInvite() {
+  try {
+    window.print()
+  } catch {
+    flash('当前平台不支持打印，请先下载二维码')
+  }
+}
+
+const allSelected = computed(
+  () => filteredItems.value.length > 0 && filteredItems.value.every((item) => selectedIds.value.includes(item.item_id)),
+)
+
+function isSelected(itemId: string): boolean {
+  return selectedIds.value.includes(itemId)
+}
+
+function onItemClick(item: ItemRow) {
+  if (selectMode.value) {
+    toggleSelect(item.item_id)
+    return
+  }
+  session.selectedItemId = item.item_id
+}
+
+function toggleSelect(itemId: string) {
+  selectedIds.value = isSelected(itemId)
+    ? selectedIds.value.filter((id) => id !== itemId)
+    : [...selectedIds.value, itemId]
+}
+
+function toggleSelectAll() {
+  selectedIds.value = allSelected.value ? [] : filteredItems.value.map((item) => item.item_id)
+}
+
+function exitSelect() {
+  selectMode.value = false
+  selectedIds.value = []
+  confirmBatchDelete.value = false
+}
+
+async function batchPin(pinned: boolean) {
+  if (!selectedIds.value.length) return
+  await session.batchPin([...selectedIds.value], pinned)
+  flash(pinned ? '已置顶所选条目' : '已取消置顶')
+}
+
+async function batchLock(locked: boolean) {
+  if (!selectedIds.value.length) return
+  await session.batchLock([...selectedIds.value], locked)
+  flash(locked ? '已锁定所选条目' : '已解锁所选条目')
+}
+
+async function batchDelete() {
+  if (!selectedIds.value.length) return
+  if (!confirmBatchDelete.value) {
+    confirmBatchDelete.value = true
+    window.setTimeout(() => (confirmBatchDelete.value = false), 3000)
+    return
+  }
+  await session.batchDelete([...selectedIds.value])
+  exitSelect()
+  flash('已移入回收站')
+}
+
+watch(
+  () => [session.currentOrgId, session.view] as const,
+  () => exitSelect(),
+)
 
 function newNote() {
   if (!session.currentOrgId) return
@@ -641,7 +763,11 @@ async function logout() {
 
   <SetupView v-else-if="!session.identity" />
 
-  <div v-else class="shell" :class="{ 'mobile-editor': !!session.selectedItemId }">
+  <div
+    v-else
+    class="shell"
+    :class="{ 'mobile-editor': !!session.selectedItemId, resizing }"
+  >
     <aside class="sidebar">
       <div class="brand">
         <span class="mark">K</span>
@@ -786,6 +912,15 @@ async function logout() {
       <header>
         <h2>{{ session.currentOrg?.name ?? '未选择组织' }}</h2>
         <div class="list-actions">
+          <button
+            v-if="session.items.length"
+            class="icon-btn"
+            :class="{ on: selectMode }"
+            title="批量选择"
+            @click="selectMode ? exitSelect() : (selectMode = true)"
+          >
+            <ListChecks :size="16" />
+          </button>
           <button class="icon-btn" title="邀请成员" :disabled="!canManage" @click="showInvite = true">
             <UserPlus :size="16" />
           </button>
@@ -841,9 +976,15 @@ async function logout() {
             v-for="item in filteredItems.slice(start, end)"
             :key="item.item_id"
             class="item tall"
-            :class="{ active: item.item_id === session.selectedItemId }"
-            @click="session.selectedItemId = item.item_id"
+            :class="{
+              active: item.item_id === session.selectedItemId,
+              selected: selectMode && isSelected(item.item_id),
+            }"
+            @click="onItemClick(item)"
           >
+            <span v-if="selectMode" class="select-box" :class="{ on: isSelected(item.item_id) }">
+              <Check v-if="isSelected(item.item_id)" :size="11" />
+            </span>
             <span class="item-icon">
               <CheckSquare v-if="item.item_type === 'todo'" :size="16" />
               <FileText v-else :size="16" />
@@ -874,9 +1015,15 @@ async function logout() {
           v-for="item in filteredItems"
           :key="item.item_id"
           class="item"
-          :class="{ active: item.item_id === session.selectedItemId }"
-          @click="session.selectedItemId = item.item_id"
+          :class="{
+            active: item.item_id === session.selectedItemId,
+            selected: selectMode && isSelected(item.item_id),
+          }"
+          @click="onItemClick(item)"
         >
+          <span v-if="selectMode" class="select-box" :class="{ on: isSelected(item.item_id) }">
+            <Check v-if="isSelected(item.item_id)" :size="11" />
+          </span>
           <span class="item-icon">
             <CheckSquare v-if="item.item_type === 'todo'" :size="16" />
             <FileText v-else :size="16" />
@@ -900,6 +1047,19 @@ async function logout() {
         </button>
       </div>
 
+      <div v-if="selectMode" class="batch-bar">
+        <span class="batch-count">已选 {{ selectedIds.length }}</span>
+        <button @click="toggleSelectAll">{{ allSelected ? '清除' : '全选' }}</button>
+        <button :disabled="!selectedIds.length" @click="batchPin(true)">置顶</button>
+        <button :disabled="!selectedIds.length" @click="batchPin(false)">取消置顶</button>
+        <button :disabled="!selectedIds.length" @click="batchLock(true)">锁定</button>
+        <button :disabled="!selectedIds.length" @click="batchLock(false)">解锁</button>
+        <button class="danger" :disabled="!selectedIds.length" @click="batchDelete">
+          {{ confirmBatchDelete ? '确认删除' : '删除' }}
+        </button>
+        <button @click="exitSelect">完成</button>
+      </div>
+
       <footer>
         <button class="sync" :disabled="session.syncing || !session.currentOrg" @click="session.sync()">
           {{ session.syncing ? '同步中…' : '同步' }}
@@ -911,9 +1071,16 @@ async function logout() {
     <div
       class="resizer"
       role="separator"
+      tabindex="0"
       aria-orientation="vertical"
       aria-label="调整列表宽度"
+      aria-valuemin="280"
+      aria-valuemax="560"
+      :aria-valuenow="Math.round(listWidth)"
+      title="拖拽调整宽度，双击恢复默认"
       @pointerdown="startResize"
+      @dblclick="resetListWidth"
+      @keydown="onResizerKey"
     />
 
     <main class="editor">
@@ -992,6 +1159,8 @@ async function logout() {
         >
           复制分享文案
         </button>
+        <button class="submit secondary" :disabled="!inviteQr" @click="downloadQr">下载二维码</button>
+        <button class="submit secondary" :disabled="!inviteQr" @click="printInvite">打印邀请卡</button>
       </div>
       <p class="tip">对方打开 Knot → 加入组织 → 粘贴邀请串或扫码。持有此串等于拥有该组织的读取权限。</p>
     </template>
@@ -1254,6 +1423,13 @@ async function logout() {
     @close="backupMode = ''"
     @done="(message) => flash(message)"
   />
+
+  <div v-if="inviteText" class="print-sheet">
+    <h1>{{ session.currentOrg?.name }}</h1>
+    <p>扫描二维码，或在 Knot 中选择「加入组织」输入邀请串</p>
+    <img v-if="inviteQr" :src="inviteQr" alt="邀请二维码" />
+    <code>{{ inviteText }}</code>
+  </div>
 
   <div v-if="toast" class="toast">{{ toast }}</div>
 </template>
@@ -2048,8 +2224,19 @@ h2 {
 
 
 /* ---------- 视觉精修 ---------- */
+@property --list-w {
+  syntax: '<length>';
+  inherits: true;
+  initial-value: 336px;
+}
+
 .shell {
   grid-template-columns: var(--sidebar-w) var(--list-w) 6px minmax(0, 1fr);
+  transition: grid-template-columns 0.18s ease;
+}
+
+.shell.resizing {
+  transition: none;
 }
 
 .resizer {
@@ -2069,8 +2256,17 @@ h2 {
   transition: background 0.15s ease;
 }
 
-.resizer:hover::after {
+.resizer:hover::after,
+.resizer:focus-visible::after {
   background: var(--accent-soft);
+}
+
+.resizer:focus-visible {
+  outline: none;
+}
+
+.print-sheet {
+  display: none;
 }
 
 .invite-card {
@@ -2645,6 +2841,55 @@ h2 {
   }
 }
 
+@media print {
+  body * {
+    visibility: hidden;
+  }
+
+  .print-sheet,
+  .print-sheet * {
+    visibility: visible;
+  }
+
+  .print-sheet {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    position: fixed;
+    inset: 0;
+    padding: 48px;
+    text-align: center;
+    font-family: var(--font-sans);
+  }
+
+  .print-sheet h1 {
+    font-size: 22px;
+    margin: 0;
+  }
+
+  .print-sheet p {
+    color: #555;
+    font-size: 13px;
+    margin: 0;
+  }
+
+  .print-sheet img {
+    width: 220px;
+    height: 220px;
+  }
+
+  .print-sheet code {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    max-width: 560px;
+    word-break: break-all;
+    background: #f5f5f5;
+    padding: 10px;
+    border-radius: 8px;
+  }
+}
+
 @media (max-width: 900px) {
   .resizer {
     display: none;
@@ -2804,6 +3049,70 @@ h2 {
 
 .nickname-save {
   min-width: 72px;
+}
+
+/* ---------- 批量选择 ---------- */
+.select-box {
+  width: 18px;
+  height: 18px;
+  border-radius: 6px;
+  border: 1.5px solid var(--border-strong);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  margin-top: 4px;
+  color: #fff;
+  background: var(--bg-panel);
+}
+
+.select-box.on {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.item.selected {
+  background: var(--accent-soft);
+  border-color: #f2d3ba;
+}
+
+.batch-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-inset);
+  overflow-x: auto;
+}
+
+.batch-bar button {
+  font-size: 11.5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  color: var(--text-soft);
+  white-space: nowrap;
+}
+
+.batch-bar button:hover:not(:disabled) {
+  background: var(--bg-soft);
+  color: var(--text);
+}
+
+.batch-bar button:disabled {
+  opacity: 0.45;
+}
+
+.batch-bar button.danger {
+  color: var(--danger);
+}
+
+.batch-count {
+  font-size: 11.5px;
+  color: var(--text-faint);
+  margin-right: 2px;
+  white-space: nowrap;
 }
 @media (max-width: 900px) {
   .shell {

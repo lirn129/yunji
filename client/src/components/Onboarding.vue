@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { ArrowRight, Check, FileText, Sparkles, UserPlus } from 'lucide-vue-next'
+import OnboardingArt from './OnboardingArt.vue'
 
 const props = defineProps<{ hasOrg: boolean }>()
 const emit = defineEmits<{
@@ -61,9 +62,7 @@ function finish() {
     <div class="dlg dlg-md onboard">
       <button class="skip" @click="finish">跳过</button>
 
-      <div class="art">
-        <span class="art-icon"><component :is="current.icon" :size="26" /></span>
-      </div>
+      <OnboardingArt :step="step" />
 
       <h3>{{ current.title }}</h3>
       <p class="desc">{{ current.desc }}</p>
@@ -102,24 +101,6 @@ function finish() {
 
 .skip:hover {
   color: var(--text-soft);
-}
-
-.art {
-  display: grid;
-  place-items: center;
-  margin: 6px 0 14px;
-}
-
-.art-icon {
-  width: 62px;
-  height: 62px;
-  border-radius: 19px;
-  display: grid;
-  place-items: center;
-  color: var(--accent-strong);
-  background: linear-gradient(145deg, var(--accent-soft), #fff6ef);
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow-sm);
 }
 
 h3 {

@@ -54,6 +54,9 @@ export interface NotePayload {
   pinned?: boolean
   /** 防误改锁：为 true 时默认只读 */
   editingLocked?: boolean
+  /** 冲突副本指向的原条目 */
+  conflictOf?: string
+  conflictAt?: string
 }
 
 export interface TodoPayload {
@@ -62,6 +65,8 @@ export interface TodoPayload {
   pinned?: boolean
   tags?: string[]
   editingLocked?: boolean
+  conflictOf?: string
+  conflictAt?: string
 }
 
 export type Payload = NotePayload | TodoPayload

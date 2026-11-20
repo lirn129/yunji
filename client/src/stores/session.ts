@@ -741,6 +741,55 @@ export const useSession = defineStore('session', {
       this.unlockNonce += 1
     },
 
+    /** 批量修改 payload 字段（置顶 / 锁定等）。 */
+    async patchItems(ids: string[], patch: (payload: Record<string, unknown>) => void) {
+      const now = new Date().toISOString()
+      for (const id of ids) {
+        const item = this.items.find((i) => i.item_id === id)
+        if (!item) continue
+        let payload: Record<string, unknown>
+        try {
+          payload = JSON.parse(item.payload) as Record<string, unknown>
+        } catch {
+          continue
+        }
+        patch(payload)
+        await invoke('item_save', {
+          item: { ...item, payload: JSON.stringify(payload), dirty: true, updated_at: now },
+        })
+      }
+      await this.reloadItems()
+      await this.loadAllTodos()
+      this.unlockNonce += 1
+    },
+
+    async batchPin(ids: string[], pinned: boolean) {
+      await this.patchItems(ids, (payload) => {
+        payload.pinned = pinned
+      })
+    },
+
+    async batchLock(ids: string[], locked: boolean) {
+      await this.patchItems(ids, (payload) => {
+        payload.editingLocked = locked
+      })
+    },
+
+    async batchDelete(ids: string[]) {
+      const now = new Date().toISOString()
+      for (const id of ids) {
+        const item = this.items.find((i) => i.item_id === id)
+        if (!item) continue
+        await invoke('item_save', {
+          item: { ...item, deleted: true, dirty: true, updated_at: now },
+        })
+      }
+      this.selectedItemId = ''
+      await this.reloadItems()
+      await this.loadAllTodos()
+      this.unlockNonce += 1
+    },
+
     async loadDeleted() {
       if (!this.currentOrgId) {
         this.deletedItems = []
