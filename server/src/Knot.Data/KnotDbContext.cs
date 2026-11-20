@@ -16,6 +16,8 @@ public class KnotDbContext(DbContextOptions<KnotDbContext> options) : DbContext(
     public DbSet<IdempotencyKey> IdempotencyKeys => Set<IdempotencyKey>();
     public DbSet<BlobRecord> Blobs => Set<BlobRecord>();
     public DbSet<AccountKeyring> AccountKeyrings => Set<AccountKeyring>();
+    public DbSet<ItemAclRule> ItemAcls => Set<ItemAclRule>();
+    public DbSet<ItemAudit> ItemAudits => Set<ItemAudit>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -81,6 +83,7 @@ public class KnotDbContext(DbContextOptions<KnotDbContext> options) : DbContext(
             e.Property(x => x.RevCounter).HasColumnName("rev_counter");
             e.Property(x => x.CreatedAt).HasColumnName("created_at");
             e.Property(x => x.DeletedAt).HasColumnName("deleted_at");
+            e.Property(x => x.CreatePolicy).HasColumnName("create_policy").HasMaxLength(16).HasDefaultValue("everyone");
         });
 
         b.Entity<OrgMember>(e =>
@@ -121,6 +124,7 @@ public class KnotDbContext(DbContextOptions<KnotDbContext> options) : DbContext(
             e.Property(x => x.ItemId).HasColumnName("item_id").HasMaxLength(64);
             e.Property(x => x.Rev).HasColumnName("rev").IsConcurrencyToken();
             e.Property(x => x.Type).HasColumnName("type").HasMaxLength(16);
+            e.Property(x => x.Scope).HasColumnName("scope").HasMaxLength(16).HasDefaultValue("org");
             e.Property(x => x.Deleted).HasColumnName("deleted");
             e.Property(x => x.KeyVersion).HasColumnName("key_version");
             e.Property(x => x.WrappedKey).HasColumnName("wrapped_key").IsRequired();
@@ -156,6 +160,35 @@ public class KnotDbContext(DbContextOptions<KnotDbContext> options) : DbContext(
             e.Property(x => x.Sha256).HasColumnName("sha256").IsRequired();
             e.Property(x => x.CreatedBy).HasColumnName("created_by").HasMaxLength(64);
             e.Property(x => x.CreatedAt).HasColumnName("created_at");
+        });
+
+        b.Entity<ItemAclRule>(e =>
+        {
+            e.ToTable("item_acl");
+            e.HasKey(x => new { x.OrgId, x.ItemId, x.PrincipalType, x.PrincipalId });
+            e.Property(x => x.OrgId).HasColumnName("org_id").HasMaxLength(64);
+            e.Property(x => x.ItemId).HasColumnName("item_id").HasMaxLength(64);
+            e.Property(x => x.PrincipalType).HasColumnName("principal_type").HasMaxLength(16);
+            e.Property(x => x.PrincipalId).HasColumnName("principal_id").HasMaxLength(64);
+            e.Property(x => x.CanEdit).HasColumnName("can_edit");
+            e.Property(x => x.CanDelete).HasColumnName("can_delete");
+            e.Property(x => x.CanAdd).HasColumnName("can_add");
+            e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+            e.Property(x => x.UpdatedBy).HasColumnName("updated_by").HasMaxLength(64);
+        });
+
+        b.Entity<ItemAudit>(e =>
+        {
+            e.ToTable("item_audit");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Id).HasColumnName("id").HasMaxLength(64);
+            e.Property(x => x.OrgId).HasColumnName("org_id").HasMaxLength(64);
+            e.Property(x => x.ItemId).HasColumnName("item_id").HasMaxLength(64);
+            e.Property(x => x.ActorId).HasColumnName("actor_id").HasMaxLength(64);
+            e.Property(x => x.DeviceId).HasColumnName("device_id").HasMaxLength(64);
+            e.Property(x => x.CreatedAt).HasColumnName("created_at");
+            e.Property(x => x.Ciphertext).HasColumnName("ciphertext").IsRequired();
+            e.HasIndex(x => new { x.OrgId, x.ItemId, x.CreatedAt });
         });
 
         b.Entity<AccountKeyring>(e =>

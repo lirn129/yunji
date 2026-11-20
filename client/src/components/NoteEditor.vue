@@ -8,6 +8,8 @@ import { api, downloadBlob, errorMessage, uploadBlob } from '../lib/api'
 import { b64ToBlobUrl, formatSize, isImageMime, mimeFromName } from '../lib/files'
 import { renderMarkdown } from '../lib/markdown'
 import { useSession } from '../stores/session'
+import ItemPermissions from './ItemPermissions.vue'
+import ItemHistory from './ItemHistory.vue'
 
 const props = defineProps<{ item: ItemRow }>()
 const session = useSession()
@@ -37,6 +39,8 @@ const mode = ref<'edit' | 'preview'>('edit')
 const tagInput = ref('')
 const thumbs = reactive<Record<string, string>>({})
 const zoom = ref<{ attachment: Attachment; url: string } | null>(null)
+const showAcl = ref(false)
+const showHistory = ref(false)
 let timer: number | undefined
 
 const previewHtml = computed(() => renderMarkdown(draft.body))
@@ -235,6 +239,8 @@ onBeforeUnmount(() => {
       <button class="pin-toggle" :class="{ on: draft.pinned }" @click="togglePin">
         {{ draft.pinned ? '📌 已置顶' : '📌 置顶' }}
       </button>
+      <button class="meta-btn" @click="showAcl = true">权限</button>
+      <button class="meta-btn" @click="showHistory = true">历史</button>
       <button class="scope-toggle" :class="{ on: scope === 'private' }" @click="toggleScope">
         {{ scope === 'private' ? '🔒 仅自己' : '👥 组织可见' }}
       </button>
@@ -297,6 +303,9 @@ onBeforeUnmount(() => {
 
       <p v-if="attachmentError" class="attach-error">{{ attachmentError }}</p>
     </div>
+
+    <ItemPermissions v-if="showAcl" :item="item" @close="showAcl = false" />
+    <ItemHistory v-if="showHistory" :item="item" @close="showHistory = false" />
 
     <div v-if="zoom" class="lightbox" @click="zoom = null">
       <img :src="zoom.url" :alt="zoom.attachment.name" />
@@ -362,6 +371,18 @@ onBeforeUnmount(() => {
   background: var(--bg-panel);
   color: var(--text);
   box-shadow: var(--shadow);
+}
+
+.meta-btn {
+  font-size: 12px;
+  color: var(--text-faint);
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+
+.meta-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
 }
 
 .pin-toggle {

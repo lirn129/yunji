@@ -25,6 +25,8 @@ pub struct ItemRow {
     pub payload: String,
     #[serde(default = "default_scope")]
     pub scope: String,
+    #[serde(default)]
+    pub base_payload: String,
     pub rev: i64,
     pub dirty: bool,
     pub deleted: bool,
@@ -56,6 +58,7 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
             item_type  TEXT NOT NULL,
             payload    TEXT NOT NULL,
             scope      TEXT NOT NULL DEFAULT 'org',
+            base_payload TEXT NOT NULL DEFAULT '',
             rev        INTEGER NOT NULL DEFAULT 0,
             dirty      INTEGER NOT NULL DEFAULT 1,
             deleted    INTEGER NOT NULL DEFAULT 0,
@@ -73,6 +76,15 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
         .any(|name| name == "scope");
     if !has_scope {
         conn.execute("ALTER TABLE items ADD COLUMN scope TEXT NOT NULL DEFAULT 'org'", [])?;
+    }
+
+    let has_base: bool = conn
+        .prepare("PRAGMA table_info(items)")?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .filter_map(Result::ok)
+        .any(|name| name == "base_payload");
+    if !has_base {
+        conn.execute("ALTER TABLE items ADD COLUMN base_payload TEXT NOT NULL DEFAULT ''", [])?;
     }
 
     Ok(conn)
@@ -126,7 +138,7 @@ pub fn set_cursor(conn: &Connection, org_id: &str, cursor: i64) -> rusqlite::Res
 
 pub fn list_items(conn: &Connection, org_id: &str) -> rusqlite::Result<Vec<ItemRow>> {
     let mut stmt = conn.prepare(
-        "SELECT item_id, org_id, item_type, payload, scope, rev, dirty, deleted, updated_at
+        "SELECT item_id, org_id, item_type, payload, scope, base_payload, rev, dirty, deleted, updated_at
          FROM items WHERE org_id = ?1 AND deleted = 0
          ORDER BY updated_at DESC",
     )?;
@@ -136,7 +148,7 @@ pub fn list_items(conn: &Connection, org_id: &str) -> rusqlite::Result<Vec<ItemR
 
 pub fn list_deleted(conn: &Connection, org_id: &str) -> rusqlite::Result<Vec<ItemRow>> {
     let mut stmt = conn.prepare(
-        "SELECT item_id, org_id, item_type, payload, scope, rev, dirty, deleted, updated_at
+        "SELECT item_id, org_id, item_type, payload, scope, base_payload, rev, dirty, deleted, updated_at
          FROM items WHERE org_id = ?1 AND deleted = 1
          ORDER BY updated_at DESC LIMIT 200",
     )?;
@@ -156,7 +168,7 @@ pub fn purge_all_deleted(conn: &Connection, org_id: &str) -> rusqlite::Result<us
 
 pub fn list_dirty(conn: &Connection, org_id: &str) -> rusqlite::Result<Vec<ItemRow>> {
     let mut stmt = conn.prepare(
-        "SELECT item_id, org_id, item_type, payload, scope, rev, dirty, deleted, updated_at
+        "SELECT item_id, org_id, item_type, payload, scope, base_payload, rev, dirty, deleted, updated_at
          FROM items WHERE org_id = ?1 AND dirty = 1",
     )?;
     let rows = stmt.query_map(params![org_id], map_item)?;
@@ -165,7 +177,7 @@ pub fn list_dirty(conn: &Connection, org_id: &str) -> rusqlite::Result<Vec<ItemR
 
 pub fn get_item(conn: &Connection, item_id: &str) -> rusqlite::Result<Option<ItemRow>> {
     conn.query_row(
-        "SELECT item_id, org_id, item_type, payload, scope, rev, dirty, deleted, updated_at
+        "SELECT item_id, org_id, item_type, payload, scope, base_payload, rev, dirty, deleted, updated_at
          FROM items WHERE item_id = ?1",
         params![item_id],
         map_item,
@@ -175,12 +187,13 @@ pub fn get_item(conn: &Connection, item_id: &str) -> rusqlite::Result<Option<Ite
 
 pub fn save_item(conn: &Connection, item: &ItemRow) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT INTO items(item_id, org_id, item_type, payload, scope, rev, dirty, deleted, updated_at)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+        "INSERT INTO items(item_id, org_id, item_type, payload, scope, base_payload, rev, dirty, deleted, updated_at)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
          ON CONFLICT(item_id) DO UPDATE SET
             item_type = excluded.item_type,
             payload   = excluded.payload,
             scope     = excluded.scope,
+            base_payload = excluded.base_payload,
             rev       = excluded.rev,
             dirty     = excluded.dirty,
             deleted   = excluded.deleted,
@@ -191,6 +204,7 @@ pub fn save_item(conn: &Connection, item: &ItemRow) -> rusqlite::Result<()> {
             item.item_type,
             item.payload,
             item.scope,
+            item.base_payload,
             item.rev,
             item.dirty as i32,
             item.deleted as i32,
@@ -200,9 +214,10 @@ pub fn save_item(conn: &Connection, item: &ItemRow) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// 同步成功后把当前明文记为基线，下一次推送用它算 diff。
 pub fn mark_synced(conn: &Connection, item_id: &str, rev: i64, updated_at: &str) -> rusqlite::Result<()> {
     conn.execute(
-        "UPDATE items SET rev = ?2, dirty = 0, updated_at = ?3 WHERE item_id = ?1",
+        "UPDATE items SET rev = ?2, dirty = 0, updated_at = ?3, base_payload = payload WHERE item_id = ?1",
         params![item_id, rev, updated_at],
     )?;
     Ok(())
@@ -220,9 +235,10 @@ fn map_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<ItemRow> {
         item_type: r.get(2)?,
         payload: r.get(3)?,
         scope: r.get(4)?,
-        rev: r.get(5)?,
-        dirty: r.get::<_, i32>(6)? != 0,
-        deleted: r.get::<_, i32>(7)? != 0,
-        updated_at: r.get(8)?,
+        base_payload: r.get(5)?,
+        rev: r.get(6)?,
+        dirty: r.get::<_, i32>(7)? != 0,
+        deleted: r.get::<_, i32>(8)? != 0,
+        updated_at: r.get(9)?,
     })
 }

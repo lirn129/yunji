@@ -594,6 +594,7 @@ export const useSession = defineStore('session', {
         item_type: type,
         payload,
         scope: 'org',
+        base_payload: '',
         rev: 0,
         dirty: true,
         deleted: false,
@@ -717,10 +718,13 @@ export const useSession = defineStore('session', {
         await this.reloadItems()
         void this.loadAllTodos()
         this.lastSyncAt = new Date().toLocaleTimeString()
+        const parts = [`上行 ${result.pushed}`, `下行 ${result.pulled}`]
+        if (result.conflicts) parts.push(`冲突 ${result.conflicts}`)
+        if (result.denied) parts.push(`无权限 ${result.denied}`)
         this.status =
-          result.pushed + result.pulled + result.conflicts === 0
+          result.pushed + result.pulled + result.conflicts + result.denied === 0
             ? '已是最新'
-            : `上行 ${result.pushed} · 下行 ${result.pulled}${result.conflicts ? ` · 冲突 ${result.conflicts}` : ''}`
+            : parts.join(' · ')
       } catch (error) {
         this.status = ''
         this.error = errorMessage(error)

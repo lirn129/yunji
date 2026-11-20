@@ -3,6 +3,8 @@ import { computed, onBeforeUnmount, reactive, ref } from 'vue'
 import type { ItemRow, ItemScope, TodoEntry, TodoPayload } from '../lib/types'
 import { REPEAT_OPTIONS, nextOccurrence, normalizeRepeat } from '../lib/repeat'
 import { useSession } from '../stores/session'
+import ItemPermissions from './ItemPermissions.vue'
+import ItemHistory from './ItemHistory.vue'
 
 const props = defineProps<{ item: ItemRow }>()
 const session = useSession()
@@ -38,6 +40,8 @@ let timer: number | undefined
 
 const remaining = computed(() => draft.items.filter((i) => !i.done).length)
 const hint = ref('')
+const showAcl = ref(false)
+const showHistory = ref(false)
 
 function isOverdue(entry: { done: boolean; due?: string | null }): boolean {
   if (entry.done || !entry.due) return false
@@ -125,6 +129,8 @@ onBeforeUnmount(() => {
       <button class="pin-toggle" :class="{ on: draft.pinned }" @click="togglePin">
         {{ draft.pinned ? '📌 已置顶' : '📌 置顶' }}
       </button>
+      <button class="meta-btn" @click="showAcl = true">权限</button>
+      <button class="meta-btn" @click="showHistory = true">历史</button>
       <button class="scope-toggle" :class="{ on: scope === 'private' }" @click="toggleScope">
         {{ scope === 'private' ? '🔒 仅自己' : '👥 组织可见' }}
       </button>
@@ -152,6 +158,9 @@ onBeforeUnmount(() => {
       </div>
       <button class="add" @click="addItem">＋ 添加一项</button>
     </div>
+
+    <ItemPermissions v-if="showAcl" :item="item" @close="showAcl = false" />
+    <ItemHistory v-if="showHistory" :item="item" @close="showHistory = false" />
   </div>
 </template>
 
@@ -183,6 +192,18 @@ onBeforeUnmount(() => {
 .count {
   color: var(--text-faint);
   font-size: 12px;
+}
+
+.meta-btn {
+  font-size: 12px;
+  color: var(--text-faint);
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+
+.meta-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
 }
 
 .pin-toggle {

@@ -1,11 +1,13 @@
 import { invoke } from '@tauri-apps/api/core'
 import { ApiError, api, deviceId } from './api'
+import { recordAudit } from './audit'
 import type { ItemRow, OrgRow, RemoteItem } from './types'
 
 export interface SyncResult {
   pushed: number
   pulled: number
   conflicts: number
+  denied: number
 }
 
 interface Sealed {
@@ -83,6 +85,7 @@ async function applyRemote(org: OrgRow, remote: RemoteItem): Promise<void> {
       item_type: remote.type,
       payload: opened.payload,
       scope: opened.scope,
+      base_payload: opened.payload,
       rev: remote.rev,
       dirty: false,
       deleted: false,
@@ -114,6 +117,7 @@ async function resolveConflict(org: OrgRow, local: ItemRow): Promise<void> {
         item_type: remote.data.type,
         payload: opened.payload,
         scope: opened.scope,
+        base_payload: opened.payload,
         rev: remote.data.rev,
         dirty: false,
         deleted: false,
@@ -130,6 +134,7 @@ async function resolveConflict(org: OrgRow, local: ItemRow): Promise<void> {
     item_type: local.item_type,
     payload: withConflictTitle(local.payload, '冲突副本'),
     scope: local.scope ?? 'org',
+    base_payload: '',
     rev: 0,
     dirty: true,
     deleted: false,
@@ -142,6 +147,7 @@ export async function syncOrg(org: OrgRow): Promise<SyncResult> {
   let pushed = 0
   let pulled = 0
   let conflicts = 0
+  let denied = 0
 
   const dirty = await invoke<ItemRow[]>('item_list_dirty', { orgId: org.org_id })
   for (const item of dirty) {
@@ -169,12 +175,14 @@ export async function syncOrg(org: OrgRow): Promise<SyncResult> {
             type: item.item_type,
             deleted: false,
             keyVersion: org.key_version,
+            scope: item.scope ?? 'org',
             wrappedKey: sealed.wrapped_key,
             nonce: sealed.nonce,
             ciphertext: sealed.ciphertext,
           },
           crypto.randomUUID(),
         )
+        await recordAudit(org, item)
         await invoke('item_mark_synced', { itemId: item.item_id, rev: res.data.rev, updatedAt: res.data.updatedAt })
         pushed += 1
       }
@@ -182,6 +190,9 @@ export async function syncOrg(org: OrgRow): Promise<SyncResult> {
       if (error instanceof ApiError && error.status === 409) {
         conflicts += 1
         await resolveConflict(org, item)
+      } else if (error instanceof ApiError && error.status === 403) {
+        // 没有编辑权限：保留本地副本，提示用户，不反复中断同步
+        denied += 1
       } else {
         throw error
       }
@@ -202,5 +213,5 @@ export async function syncOrg(org: OrgRow): Promise<SyncResult> {
     if (!res.data.hasMore) break
   }
 
-  return { pushed, pulled, conflicts }
+  return { pushed, pulled, conflicts, denied }
 }

@@ -201,6 +201,8 @@ export const api = {
     request(`/v1/me/keyring/${orgId}`, { method: 'PUT', body: { wrapped } }),
   renameOrg: (orgId: string, name: string) =>
     request(`/v1/orgs/${orgId}`, { method: 'PATCH', body: { name } }),
+  updateOrg: (orgId: string, body: { name?: string; createPolicy?: 'everyone' | 'admins' }) =>
+    request(`/v1/orgs/${orgId}`, { method: 'PATCH', body }),
   deleteOrg: (orgId: string) => request(`/v1/orgs/${orgId}`, { method: 'DELETE' }),
   leaveOrg: (orgId: string) => request(`/v1/orgs/${orgId}/leave`, { method: 'POST' }),
   removeMember: (orgId: string, accountId: string) =>
@@ -208,6 +210,16 @@ export const api = {
   revokeInvite: (orgId: string, inviteId: string) =>
     request(`/v1/orgs/${orgId}/invites/${inviteId}`, { method: 'DELETE' }),
   revokeDevice: (deviceId: string) => request(`/v1/me/devices/${deviceId}`, { method: 'DELETE' }),
+  getAcl: (orgId: string, itemId: string) =>
+    request<import('./types').AclInfo>(`/v1/orgs/${orgId}/items/${itemId}/acl`),
+  putAcl: (orgId: string, itemId: string, rules: import('./types').AclRule[]) =>
+    request(`/v1/orgs/${orgId}/items/${itemId}/acl`, { method: 'PUT', body: { rules } }),
+  listAudit: (orgId: string, itemId: string, take = 50, before?: string) =>
+    request<import('./types').AuditEntry[]>(
+      `/v1/orgs/${orgId}/items/${itemId}/audit?take=${take}${before ? `&before=${encodeURIComponent(before)}` : ''}`,
+    ),
+  postAudit: (orgId: string, itemId: string, id: string, ciphertext: string) =>
+    request(`/v1/orgs/${orgId}/items/${itemId}/audit`, { method: 'POST', body: { id, ciphertext } }),
   deleteBlob: (orgId: string, blobId: string) =>
     request(`/v1/orgs/${orgId}/blobs/${blobId}`, { method: 'DELETE' }),
   setMemberRole: (orgId: string, accountId: string, role: string) =>

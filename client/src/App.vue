@@ -37,6 +37,7 @@ const members = ref<OrgDetail['members']>([])
 const invites = ref<InviteRow[]>([])
 const tab = ref<'members' | 'invites'>('members')
 const renameInput = ref('')
+const createPolicy = ref<'everyone' | 'admins'>('everyone')
 const devices = ref<Array<{ id: string; name: string; platform: string; lastSeenAt: string; revoked: boolean }>>([])
 const confirmLeave = ref(false)
 const confirmDelete = ref(false)
@@ -304,9 +305,29 @@ async function openTrash() {
 async function openOrgSettings() {
   showOrgSettings.value = true
   renameInput.value = session.currentOrg?.name ?? ''
+  createPolicy.value = 'everyone'
   confirmLeave.value = false
   confirmDelete.value = false
   modalError.value = ''
+  try {
+    const detail = await api.orgDetail(session.currentOrgId)
+    createPolicy.value = detail.data.createPolicy ?? 'everyone'
+  } catch {
+    // 离线时保留默认值
+  }
+}
+
+async function saveCreatePolicy() {
+  busy.value = true
+  modalError.value = ''
+  try {
+    await api.updateOrg(session.currentOrgId, { createPolicy: createPolicy.value })
+    flash('新建策略已更新')
+  } catch (error) {
+    modalError.value = errorMessage(error)
+  } finally {
+    busy.value = false
+  }
 }
 
 async function saveRename() {
@@ -788,6 +809,18 @@ async function logout() {
     <label class="field-label">组织名称</label>
     <input v-model="renameInput" class="field" :disabled="!canManage" />
     <button class="submit" :disabled="busy || !canManage" @click="saveRename">保存名称</button>
+
+    <div class="divider" />
+
+    <label class="field-label">谁可以新建内容</label>
+    <select v-model="createPolicy" class="field" :disabled="!isOwner">
+      <option value="everyone">所有成员</option>
+      <option value="admins">仅创建者与管理员</option>
+    </select>
+    <button class="submit secondary" :disabled="busy || !isOwner" @click="saveCreatePolicy">
+      保存新建策略
+    </button>
+    <p class="tip">只影响新条目；已有条目按各自的「权限」面板设置。</p>
 
     <div class="divider" />
 

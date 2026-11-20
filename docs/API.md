@@ -73,7 +73,8 @@
 → `{ id, name, role, keyVersion, members: [{ accountId, displayName, role, joinedAt, deviceCount }] }`
 
 ### PATCH /orgs/{orgId}      （owner/admin）
-`{ "name": "..." }` → `200`
+`{ "name": "...", "createPolicy": "everyone|admins" }` → `200`
+- `name` 需要管理员；`createPolicy` 仅创建者可改
 
 ### DELETE /orgs/{orgId}     （owner）
 → `204`（软删，30 天后清理）
@@ -159,7 +160,41 @@ Body：密文二进制（客户端 AES-256-GCM(`subkey("blob")`)，服务端不�
 ### DELETE /orgs/{orgId}/blobs/{blobId}
 → `204`（条目删除 30 天后由清理任务调用）
 
-## 6. 账号密钥环（换设备恢复组织）
+## 6. 条目权限与审计
+
+### GET /orgs/{orgId}/items/{itemId}/acl
+→
+```json
+{ "itemId": "...", "createdBy": "...", "canManage": true,
+  "defaults": { "canEdit": true, "canDelete": false, "canAdd": true },
+  "rules": [ { "principalType": "everyone|user", "principalId": "",
+               "canEdit": true, "canDelete": false, "canAdd": true } ] }
+```
+
+### PUT /orgs/{orgId}/items/{itemId}/acl     （创建者 / 管理员）
+```json
+{ "rules": [ { "principalType": "user", "principalId": "账号ID",
+               "canEdit": true, "canDelete": false, "canAdd": true } ] }
+```
+- 规则替换式保存；`user` 优先于 `everyone`；无规则 = 组织默认
+- 想表达「只有创建者/管理员」：写一条 `everyone` 且三个动作全 false
+
+### GET /orgs/{orgId}/items/{itemId}/audit?take=50&before=ISO
+→ `[{ id, actorId, deviceId, createdAt, ciphertext }]`（密文由客户端解密）
+
+### POST /orgs/{orgId}/items/{itemId}/audit
+```json
+{ "id": "uuid（幂等键，可选）", "ciphertext": "base64" }
+```
+→ `201 { id, createdAt }`；同 id 重复提交返回 `200`
+
+### 服务端强制规则
+- 创建者、组织管理员：始终可编辑/删除
+- 私有条目（`scope=private`）：默认仅创建者可写
+- 有 ACL：按命中规则；无 ACL：成员可编辑/加项，不可删除
+- 新建条目：受组织 `createPolicy` 限制
+
+## 7. 账号密钥环（换设备恢复组织）
 
 ### GET /me/keyring
 → `[{ "orgId": "...", "wrapped": "base64", "updatedAt": "..." }]`
@@ -172,7 +207,7 @@ Body：密文二进制（客户端 AES-256-GCM(`subkey("blob")`)，服务端不�
 
 > `wrapped` 是客户端用**自己身份公钥**做的 X25519 密封盒，服务端不解析。
 
-## 7. 实时
+## 8. 实时
 
 ### GET /v1/events?orgId=...&since=<rev>
 Server-Sent Events，事件：
@@ -185,7 +220,7 @@ MVP 用 SSE（比 SignalR 依赖少，移动端省电）；断线重连后走 `/
 ### GET /healthz
 → `{ "status": "ok", "db": "postgres", "version": "0.1.0" }`
 
-## 8. 限流与配额（默认值，可配置）
+## 9. 限流与配额（默认值，可配置）
 
 | 端点 | 限制 |
 |---|---|

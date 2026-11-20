@@ -230,6 +230,21 @@ fn open_from_self(blob: String, aad: String, state: State<'_, AppState>) -> Resu
 }
 
 #[tauri::command]
+fn seal_audit(scope: String, omk: String, item_id: String, data: String, state: State<'_, AppState>) -> Result<String, String> {
+    let root = item_root_key(&state, &scope, &omk)?;
+    let plain = crypto::b64_decode(&data)?;
+    Ok(crypto::b64_encode(&crypto::seal_audit(&root, &item_id, &plain)?))
+}
+
+#[tauri::command]
+fn open_audit(scope: String, omk: String, item_id: String, data: String, state: State<'_, AppState>) -> Result<String, String> {
+    let root = item_root_key(&state, &scope, &omk)?;
+    let sealed = crypto::b64_decode(&data)?;
+    let plain = crypto::open_audit(&root, &item_id, &sealed)?;
+    Ok(crypto::b64_encode(&plain))
+}
+
+#[tauri::command]
 fn new_omk() -> String {
     crypto::random_key_b64()
 }
@@ -341,6 +356,8 @@ pub fn run() {
             item_mark_synced,
             cursor_set,
             new_omk,
+            seal_audit,
+            open_audit,
             seal_to_self,
             open_from_self,
             seal_item,

@@ -21,6 +21,7 @@ export interface ItemRow {
   item_type: 'note' | 'todo'
   payload: string
   scope: ItemScope
+  base_payload: string
   rev: number
   dirty: boolean
   deleted: boolean
@@ -80,6 +81,7 @@ export interface OrgDetail {
   name: string
   role: string
   keyVersion: number
+  createPolicy?: 'everyone' | 'admins'
   members: Array<{
     accountId: string
     displayName: string | null
@@ -109,4 +111,43 @@ export interface InviteRow {
   expiresAt: string
   revoked: boolean
   createdAt?: string
+}
+
+
+export interface AclRule {
+  principalType: 'everyone' | 'user'
+  principalId: string
+  canEdit: boolean
+  canDelete: boolean
+  canAdd: boolean
+}
+
+export interface AclInfo {
+  itemId: string
+  createdBy: string
+  canManage: boolean
+  defaults: { canEdit: boolean; canDelete: boolean; canAdd: boolean }
+  rules: AclRule[]
+}
+
+export interface AuditEntry {
+  id: string
+  actorId: string
+  deviceId: string
+  createdAt: string
+  ciphertext: string
+}
+
+export interface AuditChange {
+  field: string
+  before?: string
+  after?: string
+  added?: string[]
+  removed?: string[]
+  note?: string
+}
+
+export interface AuditRecord {
+  v: number
+  changes: AuditChange[]
 }

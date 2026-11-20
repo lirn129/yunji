@@ -51,6 +51,8 @@ public class Organization
     public long RevCounter { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime? DeletedAt { get; set; }
+    /// <summary>谁能在组织内新建条目：everyone | admins</summary>
+    public string CreatePolicy { get; set; } = "everyone";
 
     public ICollection<OrgMember> Members { get; set; } = [];
 }
@@ -94,6 +96,8 @@ public class Item
     public string ItemId { get; set; } = string.Empty;
     public long Rev { get; set; }
     public string Type { get; set; } = "note";
+    /// <summary>org | private（私有条目默认仅创建者可写）</summary>
+    public string Scope { get; set; } = "org";
     public bool Deleted { get; set; }
     public int KeyVersion { get; set; } = 1;
     public byte[] WrappedKey { get; set; } = [];
@@ -136,4 +140,36 @@ public class AccountKeyring
     public byte[] Wrapped { get; set; } = [];
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
+}
+
+public static class PrincipalTypes
+{
+    public const string Everyone = "everyone";
+    public const string User = "user";
+}
+
+/// <summary>条目级权限：动作位由服务端强制，客户端无法绕过。</summary>
+public class ItemAclRule
+{
+    public string OrgId { get; set; } = string.Empty;
+    public string ItemId { get; set; } = string.Empty;
+    public string PrincipalType { get; set; } = PrincipalTypes.Everyone;
+    public string PrincipalId { get; set; } = string.Empty;
+    public bool CanEdit { get; set; }
+    public bool CanDelete { get; set; }
+    public bool CanAdd { get; set; }
+    public DateTime UpdatedAt { get; set; }
+    public string UpdatedBy { get; set; } = string.Empty;
+}
+
+/// <summary>字段级修改审计，密文由客户端生成，服务端不可读。</summary>
+public class ItemAudit
+{
+    public string Id { get; set; } = string.Empty;
+    public string OrgId { get; set; } = string.Empty;
+    public string ItemId { get; set; } = string.Empty;
+    public string ActorId { get; set; } = string.Empty;
+    public string DeviceId { get; set; } = string.Empty;
+    public DateTime CreatedAt { get; set; }
+    public byte[] Ciphertext { get; set; } = [];
 }

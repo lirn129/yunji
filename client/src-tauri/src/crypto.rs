@@ -517,6 +517,21 @@ mod selfbox_tests {
 }
 
 
+// ------------------------------------------------------------------- audit
+
+/// 审计记录：HKDF(root, "knot/audit/v1")，AAD = item_id。
+pub fn seal_audit(root_b64: &str, item_id: &str, text: &[u8]) -> Result<Vec<u8>, String> {
+    let root = b64_decode(root_b64)?;
+    let key = hkdf32(&root, "knot/audit/v1")?;
+    aes_encrypt(&key, text, item_id.as_bytes())
+}
+
+pub fn open_audit(root_b64: &str, item_id: &str, data: &[u8]) -> Result<Vec<u8>, String> {
+    let root = b64_decode(root_b64)?;
+    let key = hkdf32(&root, "knot/audit/v1")?;
+    aes_decrypt(&key, data, item_id.as_bytes())
+}
+
 // ----------------------------------------------------------------- archive
 
 /// 组织归档：AES-256-GCM(HKDF(OMK, "knot/archive/v1"), aad = org_id)。

@@ -11,8 +11,8 @@ public static class ItemEndpoints
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
-    public record PutItemRequest(string? Type, bool Deleted, int? KeyVersion, string? WrappedKey, string? Nonce, string? Ciphertext);
-    public record BatchOp(string? ItemId, long IfMatch, string? Type, bool Deleted, int? KeyVersion, string? WrappedKey, string? Nonce, string? Ciphertext);
+    public record PutItemRequest(string? Type, bool Deleted, int? KeyVersion, string? WrappedKey, string? Nonce, string? Ciphertext, string? Scope);
+    public record BatchOp(string? ItemId, long IfMatch, string? Type, bool Deleted, int? KeyVersion, string? WrappedKey, string? Nonce, string? Ciphertext, string? Scope);
     public record BatchRequest(List<BatchOp>? Ops);
 
     private readonly record struct UpsertOutcome(IResult Result, Item? Item, bool Ok, long Rev);
@@ -87,8 +87,7 @@ public static class ItemEndpoints
     }
 
     private static async Task<UpsertOutcome> UpsertAsync(
-        string orgId, string itemId, long ifMatch, string? type, bool deleted, int? keyVersion,
-        string? wrappedKeyB64, string? nonceB64, string? ciphertextB64,
+        string orgId, string itemId, long ifMatch, PutItemRequest req,
         KnotDbContext db, ChangeHub hub, HttpContext ctx, CancellationToken ct)
     {
         var accountId = ctx.User.AccountId();
@@ -97,15 +96,31 @@ public static class ItemEndpoints
 
         if (!Guid.TryParse(itemId, out _)) return new(ApiError.BadRequest("itemId 必须是 UUID"), null, false, 0);
 
-        var invalid = ValidateBody(type, wrappedKeyB64, nonceB64, ciphertextB64,
+        var invalid = ValidateBody(req.Type, req.WrappedKey, req.Nonce, req.Ciphertext,
             out var kind, out var wrappedKey, out var nonce, out var ciphertext);
         if (invalid is not null) return new(invalid, null, false, 0);
+
+        var scope = string.IsNullOrWhiteSpace(req.Scope) ? "org" : req.Scope.Trim().ToLowerInvariant();
+        if (scope is not ("org" or "private"))
+            return new(ApiError.BadRequest("scope 只能是 org 或 private"), null, false, 0);
 
         var existing = await db.Items.FirstOrDefaultAsync(i => i.OrgId == orgId && i.ItemId == itemId, ct);
         if (existing is not null && existing.Rev != ifMatch && ifMatch != -2)
             return new(ConflictResult(existing), existing, false, existing.Rev);
         if (existing is null && ifMatch != 0 && ifMatch != -2)
             return new(ApiError.Conflict("条目不存在，新建请使用 If-Match: 0", new { currentRev = 0 }), null, false, 0);
+
+        if (existing is null)
+        {
+            var org = await db.RequireOrgAsync(orgId);
+            if (org is null) return new(ApiError.NotFound("组织不存在"), null, false, 0);
+            if (!Services.ItemPermissions.CanCreate(org, me.Role))
+                return new(ApiError.Forbidden("该组织仅管理员可新建内容"), null, false, 0);
+        }
+        else if (!await Services.ItemPermissions.CanAsync(db, orgId, itemId, accountId, me.Role, Services.ItemPermissions.Edit))
+        {
+            return new(ApiError.Forbidden("没有修改该条目的权限"), existing, false, existing.Rev);
+        }
 
         var rev = await RevAllocator.AllocateAsync(db, orgId, ct);
         if (rev is null) return new(ApiError.NotFound("组织不存在"), null, false, 0);
@@ -119,8 +134,9 @@ public static class ItemEndpoints
 
         existing.Rev = rev.Value;
         existing.Type = kind;
-        existing.Deleted = deleted;
-        existing.KeyVersion = keyVersion ?? 1;
+        existing.Scope = scope;
+        existing.Deleted = req.Deleted;
+        existing.KeyVersion = req.KeyVersion ?? 1;
         existing.WrappedKey = wrappedKey;
         existing.Nonce = nonce;
         existing.Ciphertext = ciphertext;
@@ -142,7 +158,7 @@ public static class ItemEndpoints
                 : new(ConflictResult(current), current, false, current.Rev);
         }
 
-        hub.Publish(new ChangeEvent(orgId, rev.Value, itemId, deleted, existing.DeviceId));
+        hub.Publish(new ChangeEvent(orgId, rev.Value, itemId, req.Deleted, existing.DeviceId));
         return new(Results.Json(new { itemId, rev = rev.Value, updatedAt = now }, options: Json), existing, true, rev.Value);
     }
 
@@ -193,8 +209,7 @@ public static class ItemEndpoints
                 return Results.Bytes(cached.Response, "application/json");
         }
 
-        var outcome = await UpsertAsync(orgId, itemId, ifMatch, req.Type, req.Deleted, req.KeyVersion,
-            req.WrappedKey, req.Nonce, req.Ciphertext, db, hub, ctx, ct);
+        var outcome = await UpsertAsync(orgId, itemId, ifMatch, req, db, hub, ctx, ct);
 
         if (outcome.Ok && !string.IsNullOrWhiteSpace(idemKey))
         {
@@ -223,6 +238,8 @@ public static class ItemEndpoints
 
         var existing = await db.Items.FirstOrDefaultAsync(i => i.OrgId == orgId && i.ItemId == itemId, ct);
         if (existing is null) return ApiError.NotFound("条目不存在");
+        if (!await Services.ItemPermissions.CanAsync(db, orgId, itemId, ctx.User.AccountId(), me.Role, Services.ItemPermissions.Delete))
+            return ApiError.Forbidden("没有删除该条目的权限");
         if (existing.Rev != ifMatch) return ConflictResult(existing);
         if (existing.Deleted)
             return Results.Json(new { itemId, rev = existing.Rev, updatedAt = existing.UpdatedAt, deleted = true }, options: Json);
@@ -266,8 +283,9 @@ public static class ItemEndpoints
                 continue;
             }
 
-            var outcome = await UpsertAsync(orgId, op.ItemId, op.IfMatch, op.Type, op.Deleted, op.KeyVersion,
-                op.WrappedKey, op.Nonce, op.Ciphertext, db, hub, ctx, ct);
+            var outcome = await UpsertAsync(orgId, op.ItemId, op.IfMatch,
+                new PutItemRequest(op.Type, op.Deleted, op.KeyVersion, op.WrappedKey, op.Nonce, op.Ciphertext, op.Scope),
+                db, hub, ctx, ct);
             results.Add(outcome.Ok
                 ? new { itemId = op.ItemId, ok = true, rev = outcome.Rev }
                 : new { itemId = op.ItemId, ok = false, currentRev = outcome.Item?.Rev ?? 0 });

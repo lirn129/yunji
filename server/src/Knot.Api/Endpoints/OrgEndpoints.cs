@@ -9,7 +9,7 @@ namespace Knot.Api.Endpoints;
 public static class OrgEndpoints
 {
     public record CreateOrgRequest(string? Name);
-    public record RenameOrgRequest(string? Name);
+    public record RenameOrgRequest(string? Name, string? CreatePolicy);
     public record CreateInviteRequest(string? InviteId, string? SecretHash, int? ExpiresInHours, int? MaxUses, string? Label);
     public record JoinRequest(string? Secret, string? DeviceName, string? Platform);
     public record SetRoleRequest(string? Role);
@@ -45,6 +45,7 @@ public static class OrgEndpoints
             OwnerId = accountId,
             KeyVersion = 1,
             RevCounter = 0,
+            CreatePolicy = "everyone",
             CreatedAt = now,
         };
         db.Orgs.Add(org);
@@ -64,6 +65,7 @@ public static class OrgEndpoints
             name = org.Name,
             role = OrgRoles.Owner,
             keyVersion = org.KeyVersion,
+            createPolicy = org.CreatePolicy,
             memberCount = 1,
             createdAt = org.CreatedAt,
         }, statusCode: 201);
@@ -128,6 +130,7 @@ public static class OrgEndpoints
             name = org.Name,
             role = me.Role,
             keyVersion = org.KeyVersion,
+            createPolicy = org.CreatePolicy,
             revCounter = org.RevCounter,
             createdAt = org.CreatedAt,
             members = members
@@ -146,18 +149,30 @@ public static class OrgEndpoints
 
     private static async Task<IResult> RenameAsync(string orgId, RenameOrgRequest req, KnotDbContext db, HttpContext ctx, CancellationToken ct)
     {
-        var name = req.Name?.Trim();
-        if (string.IsNullOrEmpty(name) || name.Length > 60) return ApiError.BadRequest("组织名称长度需在 1~60 之间");
-
         var me = await db.FindMembershipAsync(orgId, ctx.User.AccountId());
         if (me is null) return ApiError.Forbidden("不是该组织成员");
         if (!OrgRoles.CanManage(me.Role)) return ApiError.Forbidden("需要管理员权限");
 
         var org = await db.RequireOrgAsync(orgId);
         if (org is null) return ApiError.NotFound("组织不存在");
-        org.Name = name;
+
+        var name = req.Name?.Trim();
+        if (name is not null)
+        {
+            if (name.Length is 0 or > 60) return ApiError.BadRequest("组织名称长度需在 1~60 之间");
+            org.Name = name;
+        }
+
+        if (req.CreatePolicy is not null)
+        {
+            if (me.Role != OrgRoles.Owner) return ApiError.Forbidden("只有创建者可以调整新建策略");
+            var policy = req.CreatePolicy.Trim().ToLowerInvariant();
+            if (policy is not ("everyone" or "admins")) return ApiError.BadRequest("createPolicy 只能是 everyone 或 admins");
+            org.CreatePolicy = policy;
+        }
+
         await db.SaveChangesAsync(ct);
-        return Results.Json(new { id = org.Id, name = org.Name });
+        return Results.Json(new { id = org.Id, name = org.Name, createPolicy = org.CreatePolicy });
     }
 
     private static async Task<IResult> DeleteAsync(string orgId, KnotDbContext db, HttpContext ctx, CancellationToken ct)
