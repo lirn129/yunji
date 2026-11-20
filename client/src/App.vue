@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   Bell,
   CheckSquare,
@@ -25,6 +25,7 @@ import { api, errorMessage, serverUrl, setServerUrl } from './lib/api'
 import { exportArchive, exportPlaintext } from './lib/export'
 import { sortMembers } from './lib/members'
 import { ACCENTS, prefs, setAccent, setDensity } from './lib/appearance'
+import QRCode from 'qrcode'
 import type { InviteRow, ItemRow, OrgDetail, TodoView } from './lib/types'
 import SetupView from './components/SetupView.vue'
 import NoteEditor from './components/NoteEditor.vue'
@@ -33,13 +34,35 @@ import Modal from './components/Modal.vue'
 import VirtualList from './components/VirtualList.vue'
 import UnlockPanel from './components/UnlockPanel.vue'
 import EmptyState from './components/EmptyState.vue'
+import Onboarding from './components/Onboarding.vue'
+import ShortcutsDialog from './components/ShortcutsDialog.vue'
 import BackupDialog from './components/BackupDialog.vue'
 
 const session = useSession()
 
 onMounted(() => {
+  applyListWidth()
+  window.addEventListener('keydown', onGlobalKey)
   void session.init()
 })
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onGlobalKey)
+})
+
+watch(
+  () => [session.ready, session.identity, session.orgs.length] as const,
+  () => {
+    if (!session.ready || !session.identity) return
+    if (localStorage.getItem('knot.onboarded')) return
+    if (session.orgs.length > 0) {
+      localStorage.setItem('knot.onboarded', '1')
+      return
+    }
+    showOnboarding.value = true
+  },
+  { immediate: true },
+)
 
 const showCreateOrg = ref(false)
 const showJoin = ref(false)
@@ -48,6 +71,13 @@ const showSettings = ref(false)
 const showMembers = ref(false)
 const showOrgSettings = ref(false)
 const showTrash = ref(false)
+const showShortcuts = ref(false)
+const showOnboarding = ref(false)
+const searchInput = ref<HTMLInputElement | null>(null)
+const listWidth = ref(Number(localStorage.getItem('knot.listWidth')) || 336)
+const inviteQr = ref('')
+
+const isMac = /Mac|iPhone|iPad/.test(navigator.userAgent)
 
 const query = ref('')
 const orgName = ref('')
@@ -238,11 +268,121 @@ async function createInvite() {
   modalError.value = ''
   try {
     inviteText.value = await session.createInvite(inviteUses.value, inviteHours.value)
+    inviteQr.value = await QRCode.toDataURL(inviteText.value, {
+      margin: 1,
+      width: 220,
+      color: { dark: '#211c16', light: '#fffdfa' },
+    })
     if (showMembers.value) await loadInvites()
   } catch (error) {
     modalError.value = errorMessage(error)
   } finally {
     busy.value = false
+  }
+}
+
+function closeInvite() {
+  showInvite.value = false
+  inviteText.value = ''
+  inviteQr.value = ''
+}
+
+function applyListWidth() {
+  document.documentElement.style.setProperty('--list-w', `${listWidth.value}px`)
+}
+
+function startResize(event: PointerEvent) {
+  event.preventDefault()
+  const startX = event.clientX
+  const startWidth = listWidth.value
+
+  const onMove = (moveEvent: PointerEvent) => {
+    listWidth.value = Math.min(560, Math.max(280, startWidth + moveEvent.clientX - startX))
+    applyListWidth()
+  }
+  const onUp = () => {
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+    localStorage.setItem('knot.listWidth', String(listWidth.value))
+    document.body.style.cursor = ''
+    document.body.style.userSelect = ''
+  }
+
+  document.body.style.cursor = 'col-resize'
+  document.body.style.userSelect = 'none'
+  window.addEventListener('pointermove', onMove)
+  window.addEventListener('pointerup', onUp)
+}
+
+function newNote() {
+  if (!session.currentOrgId) return
+  void session.newItem('note')
+}
+
+function newTodo() {
+  if (!session.currentOrgId) return
+  void session.newItem('todo')
+}
+
+function focusSearch() {
+  if (session.view !== 'org') session.setView('org')
+  void nextTick(() => searchInput.value?.focus())
+}
+
+function closeAllModals() {
+  showCreateOrg.value = false
+  showJoin.value = false
+  showInvite.value = false
+  showMembers.value = false
+  showOrgSettings.value = false
+  showSettings.value = false
+  showTrash.value = false
+  showShortcuts.value = false
+  showOnboarding.value = false
+}
+
+function onGlobalKey(event: KeyboardEvent) {
+  const target = event.target as HTMLElement | null
+  const typing =
+    !!target &&
+    (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)
+
+  if (event.key === 'Escape') {
+    closeAllModals()
+    return
+  }
+  if (typing) return
+
+  if (event.key === '?') {
+    showShortcuts.value = true
+    return
+  }
+
+  const mod = event.metaKey || event.ctrlKey
+  if (!mod) return
+
+  switch (event.key.toLowerCase()) {
+    case 'k':
+      event.preventDefault()
+      focusSearch()
+      break
+    case 'n':
+      event.preventDefault()
+      if (event.shiftKey) newTodo()
+      else newNote()
+      break
+    case '1':
+      event.preventDefault()
+      session.setView('todos')
+      break
+    case '2':
+      event.preventDefault()
+      session.setView('reminders')
+      break
+    case '3':
+      event.preventDefault()
+      session.setView('org')
+      break
   }
 }
 
@@ -679,7 +819,12 @@ async function logout() {
       <div class="search-row">
         <div class="search-box">
           <Search :size="14" class="search-icon" />
-          <input v-model="query" class="search" placeholder="搜索标题、正文、待办…" />
+          <input
+            ref="searchInput"
+            v-model="query"
+            class="search"
+            placeholder="搜索标题、正文、待办…"
+          />
         </div>
         <span v-if="query" class="search-count">{{ filteredItems.length }}/{{ session.items.length }}</span>
       </div>
@@ -763,6 +908,14 @@ async function logout() {
       </footer>
     </section>
 
+    <div
+      class="resizer"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="调整列表宽度"
+      @pointerdown="startResize"
+    />
+
     <main class="editor">
       <button class="back" @click="session.selectedItemId = ''">‹ 列表</button>
       <UnlockPanel
@@ -810,7 +963,7 @@ async function logout() {
     <button class="submit" :disabled="busy" @click="joinOrg">{{ busy ? '加入中…' : '加入' }}</button>
   </Modal>
 
-  <Modal v-if="showInvite" title="邀请成员" @close="showInvite = false">
+  <Modal v-if="showInvite" title="邀请成员" @close="closeInvite">
     <div class="row-2">
       <div>
         <label class="field-label">有效小时</label>
@@ -827,9 +980,20 @@ async function logout() {
     </button>
 
     <template v-if="inviteText">
-      <textarea class="field textarea invite" rows="5" readonly :value="inviteText" />
-      <button class="submit secondary" @click="copy(inviteText, '邀请串已复制')">复制邀请串</button>
-      <p class="tip">对方打开 Knot → 加入组织 → 粘贴即可。持有此串等于拥有该组织的读取权限。</p>
+      <div class="invite-card">
+        <img v-if="inviteQr" :src="inviteQr" class="invite-qr" alt="邀请二维码" />
+        <textarea class="field textarea invite" rows="4" readonly :value="inviteText" />
+      </div>
+      <div class="row-2">
+        <button class="submit secondary" @click="copy(inviteText, '邀请串已复制')">复制邀请串</button>
+        <button
+          class="submit secondary"
+          @click="copy(`我在 Knot 建了「${session.currentOrg?.name ?? '组织'}」，用这条邀请串加入：\n${inviteText}`, '邀请文案已复制')"
+        >
+          复制分享文案
+        </button>
+      </div>
+      <p class="tip">对方打开 Knot → 加入组织 → 粘贴邀请串或扫码。持有此串等于拥有该组织的读取权限。</p>
     </template>
 
     <p v-if="modalError" class="error">{{ modalError }}</p>
@@ -1049,6 +1213,14 @@ async function logout() {
       </ul>
     </div>
 
+    <div class="settings-section">
+      <div class="section-head">
+        <span class="section-title">快捷键</span>
+        <span class="section-note">提升操作效率</span>
+      </div>
+      <button class="submit secondary" @click="showShortcuts = true">查看快捷键</button>
+    </div>
+
     <div class="settings-section danger-zone">
       <div class="section-head">
         <span class="section-title">危险操作</span>
@@ -1064,6 +1236,17 @@ async function logout() {
     <span>已移入回收站</span>
     <button @click="session.undoDelete()">撤销</button>
   </div>
+
+  <Onboarding
+    v-if="showOnboarding"
+    :has-org="session.orgs.length > 0"
+    @close="showOnboarding = false"
+    @create-org="showCreateOrg = true"
+    @invite="showInvite = true"
+    @new-note="newNote"
+  />
+
+  <ShortcutsDialog v-if="showShortcuts" :mac="isMac" @close="showShortcuts = false" />
 
   <BackupDialog
     v-if="backupMode"
@@ -1866,7 +2049,54 @@ h2 {
 
 /* ---------- 视觉精修 ---------- */
 .shell {
-  grid-template-columns: var(--sidebar-w) var(--list-w) minmax(0, 1fr);
+  grid-template-columns: var(--sidebar-w) var(--list-w) 6px minmax(0, 1fr);
+}
+
+.resizer {
+  position: relative;
+  cursor: col-resize;
+  background: transparent;
+}
+
+.resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 2px;
+  background: transparent;
+  transition: background 0.15s ease;
+}
+
+.resizer:hover::after {
+  background: var(--accent-soft);
+}
+
+.invite-card {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-inset);
+}
+
+.invite-qr {
+  width: 108px;
+  height: 108px;
+  border-radius: 10px;
+  background: #fff;
+  flex-shrink: 0;
+}
+
+.invite-card .invite {
+  margin-top: 0;
+  background: transparent;
+  border: none;
+  padding: 0;
 }
 
 .sidebar {
@@ -2416,6 +2646,10 @@ h2 {
 }
 
 @media (max-width: 900px) {
+  .resizer {
+    display: none;
+  }
+
   .brand-text,
   .org-role,
   .account-text,
