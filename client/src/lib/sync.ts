@@ -18,7 +18,9 @@ interface Sealed {
 
 function isLockedWrap(wrappedKey: string): boolean {
   try {
-    return atob(wrappedKey).charCodeAt(0) === 2
+    const raw = atob(wrappedKey)
+    // v2：1 字节版本 + 16 盐 + 60 AEAD = 77 字节
+    return raw.length === 77 && raw.charCodeAt(0) === 2
   } catch {
     return false
   }

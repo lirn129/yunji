@@ -564,7 +564,7 @@ pub fn seal_with_key(
 }
 
 pub fn unlock_wrap(password: &str, item_id: &str, wrap: &[u8]) -> Result<[u8; 32], String> {
-    if wrap.len() < 1 + 16 + 12 + 32 + 16 || wrap[0] != LOCK_VERSION {
+    if wrap.len() != 1 + 16 + 12 + 32 + 16 || wrap[0] != LOCK_VERSION {
         return Err("该条目不是密码锁定格式".into());
     }
     let salt = &wrap[1..17];
@@ -574,7 +574,8 @@ pub fn unlock_wrap(password: &str, item_id: &str, wrap: &[u8]) -> Result<[u8; 32
 }
 
 pub fn is_locked_wrap(wrap: &[u8]) -> bool {
-    wrap.first() == Some(&LOCK_VERSION)
+    // v1 包裹固定 60 字节；v2 固定 77 字节，长度可以排除误判
+    wrap.len() == 1 + 16 + 12 + 32 + 16 && wrap[0] == LOCK_VERSION
 }
 
 /// 本地锁定载荷：p2 = 用条目密钥加密；r2 = 直接缓存的远端密文

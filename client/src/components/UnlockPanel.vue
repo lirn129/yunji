@@ -10,6 +10,16 @@ const session = useSession()
 const password = ref('')
 const busy = ref(false)
 const error = ref('')
+const confirmingDelete = ref(false)
+
+async function remove() {
+  if (!confirmingDelete.value) {
+    confirmingDelete.value = true
+    window.setTimeout(() => (confirmingDelete.value = false), 3000)
+    return
+  }
+  await session.deleteItem(session.selectedItemId)
+}
 
 async function unlock() {
   if (!password.value) {
@@ -49,6 +59,9 @@ async function unlock() {
       <p v-if="error" class="error">{{ error }}</p>
       <button class="submit" :disabled="busy" @click="unlock">
         {{ busy ? '正在解密…' : '解锁' }}
+      </button>
+      <button class="remove-link" @click="remove">
+        {{ confirmingDelete ? '再次点击确认删除' : '忘记密码？删除此条目' }}
       </button>
     </div>
   </div>
@@ -116,6 +129,16 @@ h3 {
 
 .submit:disabled {
   opacity: 0.6;
+}
+
+.remove-link {
+  margin-top: 14px;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.remove-link:hover {
+  color: var(--danger);
 }
 
 .error {

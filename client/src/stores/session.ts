@@ -1,4 +1,4 @@
-import { defineStore } from 'pinia'
+import { acceptHMRUpdate, defineStore } from 'pinia'
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { api, clearTokens, errorMessage, getAccessToken, login, platform, serverUrl } from '../lib/api'
@@ -801,3 +801,8 @@ export const useSession = defineStore('session', {
     },
   },
 })
+
+// 开发模式下让 Vite HMR 正确替换 store（否则页面更新了、旧 store 仍缺新 action）
+if (import.meta.hot) {
+  import.meta.hot.accept(acceptHMRUpdate(useSession, import.meta.hot))
+}
