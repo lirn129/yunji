@@ -53,6 +53,7 @@ export const useSession = defineStore('session', {
   state: () => ({
     ready: false,
     identity: null as IdentityInfo | null,
+    displayName: '',
     orgs: [] as OrgRow[],
     currentOrgId: '',
     items: [] as ItemRow[],
@@ -140,6 +141,13 @@ export const useSession = defineStore('session', {
       } catch (error) {
         // 服务端不可达时保持离线可用
         this.error = `离线模式：${errorMessage(error)}`
+      }
+
+      try {
+        const me = await api.me()
+        this.displayName = me.data.displayName ?? ''
+      } catch {
+        // 离线时保留本机已知昵称
       }
 
       this.orgs = await invoke<OrgRow[]>('org_list')
@@ -298,6 +306,15 @@ export const useSession = defineStore('session', {
         label: DEVICE_NAME,
       })
       return created.invite_string
+    },
+
+    /** 修改本账号昵称（服务端同步，组织成员可见）。 */
+    async setDisplayName(name: string) {
+      const trimmed = name.trim()
+      if (!trimmed) throw new Error('昵称不能为空')
+      if (trimmed.length > 32) throw new Error('昵称最多 32 个字符')
+      const res = await api.rename(trimmed)
+      this.displayName = res.data.displayName ?? trimmed
     },
 
     async renameOrg(name: string) {

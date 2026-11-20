@@ -162,7 +162,11 @@ export async function login(
 
 export const api = {
   me: () => request<{ id: string; displayName: string | null; devices: Array<Record<string, unknown>> }>('/v1/me'),
-  rename: (displayName: string) => request('/v1/me', { method: 'PATCH', body: { displayName } }),
+  rename: (displayName: string) =>
+    request<{ id: string; displayName: string | null }>('/v1/me', {
+      method: 'PATCH',
+      body: { displayName },
+    }),
   listOrgs: () =>
     request<Array<{ id: string; name: string; role: string; keyVersion: number; memberCount: number }>>('/v1/orgs'),
   createOrg: (name: string) =>

@@ -35,6 +35,7 @@ const inviteUses = ref(1)
 const busy = ref(false)
 const modalError = ref('')
 const serverInput = ref(serverUrl())
+const nicknameInput = ref('')
 const members = ref<OrgDetail['members']>([])
 const invites = ref<InviteRow[]>([])
 const tab = ref<'members' | 'invites'>('members')
@@ -413,6 +414,7 @@ async function openSettings() {
   showSettings.value = true
   modalError.value = ''
   devices.value = []
+  nicknameInput.value = session.displayName
   try {
     const res = await api.me()
     devices.value = res.data.devices as typeof devices.value
@@ -429,6 +431,19 @@ async function revokeDevice(deviceId: string) {
     flash('设备已撤销')
   } catch (error) {
     modalError.value = errorMessage(error)
+  }
+}
+
+async function saveNickname() {
+  busy.value = true
+  modalError.value = ''
+  try {
+    await session.setDisplayName(nicknameInput.value)
+    flash('昵称已更新')
+  } catch (error) {
+    modalError.value = errorMessage(error)
+  } finally {
+    busy.value = false
   }
 }
 
@@ -506,9 +521,9 @@ async function logout() {
       <div class="spacer" />
 
       <button class="account" @click="openSettings">
-        <span class="avatar">{{ accountLabel.slice(0, 1).toUpperCase() }}</span>
+        <span class="avatar">{{ (session.displayName || accountLabel).slice(0, 1).toUpperCase() }}</span>
         <span class="account-text">
-          <span class="account-name">我的身份</span>
+          <span class="account-name">{{ session.displayName || '我的身份' }}</span>
           <span class="mono">{{ accountLabel }}</span>
         </span>
       </button>
@@ -878,6 +893,14 @@ async function logout() {
   </Modal>
 
   <Modal v-if="showSettings" title="设置" @close="showSettings = false">
+    <label class="field-label">我的昵称（组织成员可见）</label>
+    <div class="nickname-row">
+      <input v-model="nicknameInput" class="field" maxlength="32" placeholder="例如：狸猫" />
+      <button class="submit secondary nickname-save" :disabled="busy" @click="saveNickname">保存</button>
+    </div>
+
+    <div class="divider" />
+
     <label class="field-label">服务端地址</label>
     <input v-model="serverInput" class="field mono" />
     <button class="submit secondary" :disabled="busy" @click="applyServer">保存并重连</button>
@@ -1588,6 +1611,22 @@ h2 {
   color: var(--danger);
   font-size: 12.5px;
   margin: 10px 0 0;
+}
+
+.nickname-row {
+  display: flex;
+  gap: 8px;
+}
+
+.nickname-row .field {
+  flex: 1;
+}
+
+.nickname-save {
+  width: auto;
+  margin-top: 0;
+  padding: 9px 16px;
+  flex-shrink: 0;
 }
 
 .row-2 {
