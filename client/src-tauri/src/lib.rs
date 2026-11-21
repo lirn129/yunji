@@ -13,6 +13,8 @@ pub struct AppState {
     events: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     /// 本次会话已解锁的条目密钥（进程退出即消失）
     item_keys: Mutex<std::collections::HashMap<String, [u8; 32]>>,
+    /// 关闭窗口时隐藏到托盘而不是退出（桌面端）
+    close_to_tray: Mutex<bool>,
 }
 
 impl AppState {
@@ -642,6 +644,25 @@ fn open_comment(scope: String, omk: String, item_id: String, data: String, state
 }
 
 #[tauri::command]
+fn set_close_to_tray(enabled: bool, state: State<'_, AppState>) -> Result<(), String> {
+    *state.close_to_tray.lock().map_err(|_| "设置锁损坏".to_string())? = enabled;
+    Ok(())
+}
+
+#[tauri::command]
+fn get_close_to_tray(state: State<'_, AppState>) -> Result<bool, String> {
+    Ok(*state.close_to_tray.lock().map_err(|_| "设置锁损坏".to_string())?)
+}
+
+fn show_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+#[tauri::command]
 fn new_omk() -> String {
     crypto::random_key_b64()
 }
@@ -736,10 +757,58 @@ pub fn run() {
                 identity: Mutex::new(identity),
                 events: Mutex::new(None),
                 item_keys: Mutex::new(std::collections::HashMap::new()),
+                close_to_tray: Mutex::new(true),
             });
+
+            #[cfg(desktop)]
+            {
+                use tauri::menu::{Menu, MenuItem};
+                use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+
+                let show_item = MenuItem::with_id(app, "show", "打开 Knot", true, None::<&str>)?;
+                let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+                let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+
+                let mut tray = TrayIconBuilder::with_id("knot-tray")
+                    .tooltip("Knot 结记")
+                    .menu(&menu)
+                    .show_menu_on_left_click(false)
+                    .on_menu_event(|app, event| match event.id.as_ref() {
+                        "show" => show_main_window(app),
+                        "quit" => app.exit(0),
+                        _ => {}
+                    })
+                    .on_tray_icon_event(|tray, event| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            show_main_window(tray.app_handle());
+                        }
+                    });
+                if let Some(icon) = app.default_window_icon() {
+                    tray = tray.icon(icon.clone());
+                }
+                tray.build(app)?;
+            }
             Ok(())
         })
+        .on_window_event(|window, event| {
+            #[cfg(desktop)]
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let state = window.state::<AppState>();
+                let hide = state.close_to_tray.lock().map(|v| *v).unwrap_or(false);
+                if hide {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
+            set_close_to_tray,
+            get_close_to_tray,
             identity_create,
             identity_generate,
             sign_message,

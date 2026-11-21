@@ -27,7 +27,7 @@ import {
   Users,
 } from 'lucide-vue-next'
 import { useSession } from './stores/session'
-import { api, errorMessage, serverUrl } from './lib/api'
+import { api, errorMessage, platform, serverUrl } from './lib/api'
 import { exportArchive, exportPlaintext } from './lib/export'
 import { sortMembers } from './lib/members'
 import { ACCENTS, prefs, setAccent, setDensity } from './lib/appearance'
@@ -51,6 +51,11 @@ let feedTimer: number | undefined
 
 onMounted(() => {
   applyListWidth()
+  if (isDesktop) {
+    invoke<boolean>('get_close_to_tray')
+      .then((value) => (closeToTray.value = value))
+      .catch(() => undefined)
+  }
   window.addEventListener('keydown', onGlobalKey)
   void session.init().finally(() => void refreshFeedBadge())
   feedTimer = window.setInterval(() => {
@@ -98,6 +103,8 @@ const newIdentityText = ref('')
 const showNewIdentity = ref(false)
 const showFeed = ref(false)
 const feedUnread = ref(0)
+const closeToTray = ref(true)
+const isDesktop = platform() !== 'android' && platform() !== 'ios'
 const showOnboarding = ref(false)
 const selectMode = ref(false)
 const selectedIds = ref<string[]>([])
@@ -822,6 +829,17 @@ async function saveNickname() {
     modalError.value = errorMessage(error)
   } finally {
     busy.value = false
+  }
+}
+
+async function toggleCloseToTray() {
+  const next = !closeToTray.value
+  try {
+    await invoke('set_close_to_tray', { enabled: next })
+    closeToTray.value = next
+    flash(next ? '关闭窗口后将留在托盘，提醒继续生效' : '关闭窗口将直接退出')
+  } catch (error) {
+    modalError.value = errorMessage(error)
   }
 }
 
@@ -1579,6 +1597,20 @@ async function logout() {
           <span v-else class="role-pill">已撤销</span>
         </li>
       </ul>
+    </div>
+
+    <div v-if="isDesktop" class="settings-section">
+      <div class="section-head">
+        <span class="section-title">后台运行</span>
+        <span class="section-note">关闭窗口后继续提醒</span>
+      </div>
+      <label class="toggle-row">
+        <input type="checkbox" :checked="closeToTray" @change="toggleCloseToTray" />
+        <span>关闭窗口时隐藏到托盘（系统托盘可重新打开或退出）</span>
+      </label>
+      <p class="tip tray-tip">
+        窗口关闭后应用仍在后台运行：待办到期会通过系统通知提醒，并保持同步。要彻底退出请用托盘菜单的「退出」。
+      </p>
     </div>
 
     <div class="settings-section">
@@ -3230,6 +3262,24 @@ h2 {
   border: 1px solid #f3d6b4;
   color: #8a4b17;
   font-size: 12px;
+}
+
+.toggle-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-soft);
+  line-height: 1.6;
+  cursor: pointer;
+}
+
+.toggle-row input {
+  margin-top: 2px;
+}
+
+.tray-tip {
+  margin-top: 8px;
 }
 
 .transfer-confirm {
