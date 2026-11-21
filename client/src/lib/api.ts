@@ -197,6 +197,10 @@ export const api = {
       method: 'PATCH',
       body: { displayName },
     }),
+  activity: (take = 50, before?: string) =>
+    request<import('./types').ActivityItem[]>(
+      `/v1/activity?take=${take}${before ? `&before=${encodeURIComponent(before)}` : ''}`,
+    ),
   listOrgs: () =>
     request<Array<{ id: string; name: string; role: string; keyVersion: number; memberCount: number }>>('/v1/orgs'),
   createOrg: (name: string) =>

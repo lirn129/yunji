@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { save } from '@tauri-apps/plugin-dialog'
 import {
+  Activity as ActivityIcon,
   Bell,
   CheckSquare,
   EyeOff,
@@ -36,6 +37,7 @@ import SetupView from './components/SetupView.vue'
 import NoteEditor from './components/NoteEditor.vue'
 import TodoEditor from './components/TodoEditor.vue'
 import Modal from './components/Modal.vue'
+import ActivityFeed from './components/ActivityFeed.vue'
 import VirtualList from './components/VirtualList.vue'
 import UnlockPanel from './components/UnlockPanel.vue'
 import EmptyState from './components/EmptyState.vue'
@@ -45,16 +47,26 @@ import IdentityQrDialog from './components/IdentityQrDialog.vue'
 import BackupDialog from './components/BackupDialog.vue'
 
 const session = useSession()
+let feedTimer: number | undefined
 
 onMounted(() => {
   applyListWidth()
   window.addEventListener('keydown', onGlobalKey)
-  void session.init()
+  void session.init().finally(() => void refreshFeedBadge())
+  feedTimer = window.setInterval(() => {
+    if (document.visibilityState === 'visible' && session.identity) void refreshFeedBadge()
+  }, 90_000)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onGlobalKey)
+  window.clearInterval(feedTimer)
 })
+
+watch(
+  () => session.lastSyncAt,
+  () => void refreshFeedBadge(),
+)
 
 watch(
   () => [session.ready, session.identity, session.orgs.length] as const,
@@ -84,6 +96,8 @@ const pendingServer = ref('')
 const confirmRotateIdentity = ref(false)
 const newIdentityText = ref('')
 const showNewIdentity = ref(false)
+const showFeed = ref(false)
+const feedUnread = ref(0)
 const showOnboarding = ref(false)
 const selectMode = ref(false)
 const selectedIds = ref<string[]>([])
@@ -811,6 +825,25 @@ async function saveNickname() {
   }
 }
 
+async function refreshFeedBadge() {
+  if (!session.currentOrgId && session.orgs.length === 0) {
+    feedUnread.value = 0
+    return
+  }
+  try {
+    const res = await api.activity(30)
+    const seen = Number(localStorage.getItem(`knot-feed-last-seen:${session.server}`) || 0)
+    feedUnread.value = res.data.filter((entry) => entry.createdAtMs > seen).length
+  } catch {
+    // 离线或未登录时保留上次角标
+  }
+}
+
+async function openFeedItem(orgId: string, itemId: string) {
+  if (orgId !== session.currentOrgId) await session.selectOrg(orgId)
+  session.selectedItemId = itemId
+}
+
 async function applyServer() {
   const next = serverInput.value.trim().replace(/\/+$/, '')
   if (!next) {
@@ -901,6 +934,11 @@ async function logout() {
           <Bell :size="16" />
           <span class="nav-label">提醒中心</span>
           <span v-if="session.reminderLog.length" class="nav-count">{{ session.reminderLog.length }}</span>
+        </button>
+        <button class="nav-item" @click="showFeed = true">
+          <ActivityIcon :size="16" />
+          <span class="nav-label">动态</span>
+          <span v-if="feedUnread" class="nav-count hot">{{ feedUnread > 99 ? '99+' : feedUnread }}</span>
         </button>
       </nav>
 
@@ -1583,6 +1621,12 @@ async function logout() {
     :identity="session.identity.identity"
     :account-id="session.identity.account_id"
     @close="showIdentityQr = false"
+  />
+
+  <ActivityFeed
+    v-if="showFeed"
+    @close="showFeed = false; refreshFeedBadge()"
+    @open-item="openFeedItem"
   />
 
   <Modal v-if="showNewIdentity" title="请保存新的身份串" @close="showNewIdentity = false">

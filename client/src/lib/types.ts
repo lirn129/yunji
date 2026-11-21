@@ -193,3 +193,16 @@ export interface ItemVersionDetail extends ItemVersionSummary {
   nonce: string
   ciphertext: string
 }
+
+export interface ActivityItem {
+  kind: 'audit' | 'comment'
+  orgId: string
+  orgName: string
+  itemId: string
+  id: string
+  actorId: string
+  deviceId: string
+  createdAt: string
+  createdAtMs: number
+  ciphertext: string
+}
