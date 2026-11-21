@@ -152,9 +152,15 @@ fn decrypt_rows(state: &AppState, rows: Vec<store::ItemRow>) -> Vec<store::ItemR
 }
 
 #[tauri::command]
-fn org_list(state: State<'_, AppState>) -> Result<Vec<store::OrgRow>, String> {
+fn org_list(server: String, state: State<'_, AppState>) -> Result<Vec<store::OrgRow>, String> {
     let conn = state.db.lock().map_err(|_| "数据库锁损坏".to_string())?;
-    store::list_orgs(&conn).map_err(|e| e.to_string())
+    store::list_orgs(&conn, &server).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn org_bind_legacy(server: String, state: State<'_, AppState>) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|_| "数据库锁损坏".to_string())?;
+    store::bind_legacy_orgs(&conn, &server).map(|_| ()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -674,6 +680,7 @@ pub fn run() {
             identity_logout,
             sign_auth,
             org_list,
+            org_bind_legacy,
             org_save,
             org_remove,
             item_list,

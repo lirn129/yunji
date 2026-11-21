@@ -1,7 +1,17 @@
 import { acceptHMRUpdate, defineStore } from 'pinia'
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import { api, clearTokens, errorMessage, getAccessToken, login, platform, serverUrl } from '../lib/api'
+import {
+  api,
+  clearTokens,
+  errorMessage,
+  getAccessToken,
+  login,
+  platform,
+  serverUrl,
+  setReauthHandler,
+  setServerUrl,
+} from '../lib/api'
 import {
   clearReminderLog,
   fireDueReminders,
@@ -53,6 +63,7 @@ export const useSession = defineStore('session', {
   state: () => ({
     ready: false,
     identity: null as IdentityInfo | null,
+    server: serverUrl(),
     displayName: '',
     orgs: [] as OrgRow[],
     currentOrgId: '',
@@ -118,6 +129,20 @@ export const useSession = defineStore('session', {
   actions: {
     async init() {
       try {
+        setReauthHandler(async () => {
+          if (!this.identity) return false
+          try {
+            await login(
+              this.identity.account_id,
+              (challengeId, nonce) => invoke<string>('sign_auth', { challengeId, nonce }),
+              this.identity.sign_public_key,
+              DEVICE_NAME,
+            )
+            return true
+          } catch {
+            return false
+          }
+        })
         this.identity = await invoke<IdentityInfo | null>('identity_current')
         if (this.identity) await this.enter()
       } catch (error) {
@@ -130,6 +155,7 @@ export const useSession = defineStore('session', {
     /** 建立会话并载入本地组织。签名由 Rust 完成。 */
     async enter() {
       if (!this.identity) return
+      this.server = serverUrl()
       this.error = ''
       try {
         await login(
@@ -150,9 +176,10 @@ export const useSession = defineStore('session', {
         // 离线时保留本机已知昵称
       }
 
-      this.orgs = await invoke<OrgRow[]>('org_list')
+      await invoke('org_bind_legacy', { server: this.server })
+      this.orgs = await invoke<OrgRow[]>('org_list', { server: this.server })
       await this.restoreRemoteOrgs()
-      this.orgs = await invoke<OrgRow[]>('org_list')
+      this.orgs = await invoke<OrgRow[]>('org_list', { server: this.server })
 
       if (!this.currentOrgId && this.orgs.length > 0) await this.selectOrg(this.orgs[0].org_id)
       await this.loadAllTodos()
@@ -185,6 +212,7 @@ export const useSession = defineStore('session', {
           await invoke('org_save', {
             org: {
               org_id: org.id,
+              server: this.server,
               name: org.name,
               role: org.role,
               omk,
@@ -200,6 +228,32 @@ export const useSession = defineStore('session', {
     },
 
     /** 把 OMK 用自己身份公钥封装后托管到服务端，供新设备恢复。 */
+    /** 切换服务器：清空当前会话与界面数据，重新登录，只显示新服务器上的组织。 */
+    async switchServer(url: string) {
+      await this.stopRealtime()
+      window.clearInterval(reminderTimer)
+      reminderTimer = undefined
+
+      setServerUrl(url)
+      clearTokens()
+      this.server = serverUrl()
+
+      this.orgs = []
+      this.currentOrgId = ''
+      this.items = []
+      this.selectedItemId = ''
+      this.view = 'org'
+      this.allTodos = []
+      this.deletedItems = []
+      this.reminderLog = []
+      this.undoTarget = null
+      this.activeTag = ''
+      this.error = ''
+      this.status = ''
+
+      await this.enter()
+    },
+
     async backupOrgKey(org: OrgRow) {
       try {
         const wrapped = await invoke<string>('seal_to_self', { plaintext: org.omk, aad: org.org_id })
@@ -220,6 +274,7 @@ export const useSession = defineStore('session', {
     },
 
     async logout() {
+      setReauthHandler(null)
       await this.stopRealtime()
       window.clearInterval(reminderTimer)
       reminderTimer = undefined
@@ -234,6 +289,7 @@ export const useSession = defineStore('session', {
       const created = await api.createOrg(name)
       const row: OrgRow = {
         org_id: created.data.id,
+        server: this.server,
         name: created.data.name,
         role: created.data.role,
         omk,
@@ -243,7 +299,7 @@ export const useSession = defineStore('session', {
       }
       await invoke('org_save', { org: row })
       await this.backupOrgKey(row)
-      this.orgs = await invoke<OrgRow[]>('org_list')
+      this.orgs = await invoke<OrgRow[]>('org_list', { server: this.server })
       await this.selectOrg(row.org_id)
     },
 
@@ -262,6 +318,7 @@ export const useSession = defineStore('session', {
       const joined = await api.join(invite.org_id, invite.secret)
       const row: OrgRow = {
         org_id: joined.data.orgId,
+        server: this.server,
         name: joined.data.name,
         role: joined.data.role,
         omk: invite.omk,
@@ -271,7 +328,7 @@ export const useSession = defineStore('session', {
       }
       await invoke('org_save', { org: row })
       await this.backupOrgKey(row)
-      this.orgs = await invoke<OrgRow[]>('org_list')
+      this.orgs = await invoke<OrgRow[]>('org_list', { server: this.server })
       await this.selectOrg(row.org_id)
     },
 
@@ -322,7 +379,7 @@ export const useSession = defineStore('session', {
       if (!org) return
       await api.renameOrg(org.org_id, name)
       await invoke('org_save', { org: { ...org, name } })
-      this.orgs = await invoke<OrgRow[]>('org_list')
+      this.orgs = await invoke<OrgRow[]>('org_list', { server: this.server })
     },
 
     async removeMember(accountId: string) {
@@ -349,7 +406,7 @@ export const useSession = defineStore('session', {
     async importPortable(encrypted: string, password: string): Promise<string | null> {
       const archive = await decryptPortableBackup(encrypted, password)
       const orgId = await restoreArchive(archive)
-      this.orgs = await invoke<OrgRow[]>('org_list')
+      this.orgs = await invoke<OrgRow[]>('org_list', { server: this.server })
       const org = this.orgs.find((o) => o.org_id === orgId)
       if (org) await this.backupOrgKey(org)
       await this.selectOrg(orgId)
@@ -362,7 +419,7 @@ export const useSession = defineStore('session', {
       const picked = await readArchiveFile()
       if (!picked) return null
       const orgId = await restoreArchive(picked.archive)
-      this.orgs = await invoke<OrgRow[]>('org_list')
+      this.orgs = await invoke<OrgRow[]>('org_list', { server: this.server })
       const org = this.orgs.find((o) => o.org_id === orgId)
       if (org) await this.backupOrgKey(org)
       await this.selectOrg(orgId)
@@ -393,7 +450,7 @@ export const useSession = defineStore('session', {
     async forgetOrg(orgId: string) {
       await this.stopRealtime()
       await invoke('org_remove', { orgId })
-      this.orgs = await invoke<OrgRow[]>('org_list')
+      this.orgs = await invoke<OrgRow[]>('org_list', { server: this.server })
       this.currentOrgId = ''
       this.items = []
       this.selectedItemId = ''
@@ -830,7 +887,7 @@ export const useSession = defineStore('session', {
       this.error = ''
       try {
         const result = await syncOrg(org)
-        this.orgs = await invoke<OrgRow[]>('org_list')
+        this.orgs = await invoke<OrgRow[]>('org_list', { server: this.server })
         await this.reloadItems()
         void this.loadAllTodos()
         this.lastSyncAt = new Date().toLocaleTimeString()

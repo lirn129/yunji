@@ -48,6 +48,14 @@ export function platform(): string {
   return 'linux'
 }
 
+type ReauthHandler = () => Promise<boolean>
+let reauthHandler: ReauthHandler | null = null
+
+/** 由会话层注册：access/refresh 都失效时，用身份串重新签名登录。 */
+export function setReauthHandler(handler: ReauthHandler | null) {
+  reauthHandler = handler
+}
+
 let accessToken: string | null = localStorage.getItem(TOKEN_KEY)
 let refreshToken: string | null = localStorage.getItem(REFRESH_KEY)
 
@@ -92,8 +100,10 @@ export async function request<T = unknown>(path: string, options: RequestOptions
   })
 
   if (response.status === 401 && auth && retryOn401) {
-    const refreshed = await tryRefresh()
-    if (refreshed) return request<T>(path, { ...options, retryOn401: false })
+    if (await tryRefresh()) return request<T>(path, { ...options, retryOn401: false })
+    if (reauthHandler && (await reauthHandler())) {
+      return request<T>(path, { ...options, retryOn401: false })
+    }
   }
 
   const text = response.body

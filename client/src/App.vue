@@ -25,7 +25,7 @@ import {
   Users,
 } from 'lucide-vue-next'
 import { useSession } from './stores/session'
-import { api, errorMessage, serverUrl, setServerUrl } from './lib/api'
+import { api, errorMessage, serverUrl } from './lib/api'
 import { exportArchive, exportPlaintext } from './lib/export'
 import { sortMembers } from './lib/members'
 import { ACCENTS, prefs, setAccent, setDensity } from './lib/appearance'
@@ -78,6 +78,8 @@ const showOrgSettings = ref(false)
 const showTrash = ref(false)
 const showShortcuts = ref(false)
 const showIdentityQr = ref(false)
+const showServerSwitch = ref(false)
+const pendingServer = ref('')
 const showOnboarding = ref(false)
 const selectMode = ref(false)
 const selectedIds = ref<string[]>([])
@@ -125,6 +127,8 @@ const canManage = computed(() => {
 })
 
 const isOwner = computed(() => session.currentOrg?.role === 'owner')
+
+const dirtyCount = computed(() => session.items.filter((item) => item.dirty).length)
 
 function flash(message: string) {
   toast.value = message
@@ -464,6 +468,7 @@ function closeAllModals() {
   showShortcuts.value = false
   showOnboarding.value = false
   showIdentityQr.value = false
+  showServerSwitch.value = false
 }
 
 function onGlobalKey(event: KeyboardEvent) {
@@ -743,11 +748,43 @@ async function saveNickname() {
 }
 
 async function applyServer() {
-  setServerUrl(serverInput.value)
+  const next = serverInput.value.trim().replace(/\/+$/, '')
+  if (!next) {
+    modalError.value = '请输入服务端地址'
+    return
+  }
+
+  if (next === session.server) {
+    busy.value = true
+    modalError.value = ''
+    try {
+      await session.enter()
+      flash('已重新连接')
+    } catch (error) {
+      modalError.value = errorMessage(error)
+    } finally {
+      busy.value = false
+    }
+    return
+  }
+
+  pendingServer.value = next
+  modalError.value = ''
+  showServerSwitch.value = true
+}
+
+async function confirmServerSwitch() {
   busy.value = true
+  modalError.value = ''
   try {
-    await session.enter()
-    flash('服务端已更新')
+    await session.switchServer(pendingServer.value)
+    if (session.error) {
+      modalError.value = session.error
+      return
+    }
+    showServerSwitch.value = false
+    showSettings.value = false
+    flash('已切换服务器，正在使用新服务器上的内容')
   } catch (error) {
     modalError.value = errorMessage(error)
   } finally {
@@ -1350,7 +1387,10 @@ async function logout() {
       </div>
       <label class="field-label">服务端地址</label>
       <input v-model="serverInput" class="field mono" />
-      <button class="submit secondary" :disabled="busy" @click="applyServer">保存并重连</button>
+      <p class="tip server-current">当前：{{ session.server }}</p>
+      <button class="submit secondary" :disabled="busy" @click="applyServer">
+        {{ serverInput.trim().replace(/\/+$/, '') === session.server ? '重新连接' : '切换服务器…' }}
+      </button>
     </div>
 
     <div class="settings-section">
@@ -1427,6 +1467,28 @@ async function logout() {
     :account-id="session.identity.account_id"
     @close="showIdentityQr = false"
   />
+
+  <Modal v-if="showServerSwitch" title="切换服务器" size="sm" @close="showServerSwitch = false">
+    <p class="tip">
+      将从 <b>{{ session.server }}</b> 切换到 <b>{{ pendingServer }}</b>。
+    </p>
+    <ul class="switch-points">
+      <li>需要在新服务器上重新验证身份（自动完成）</li>
+      <li>界面只显示新服务器上的组织与笔记；如果那边没有，就是空的</li>
+      <li>旧服务器的数据仍保留在本机，切回后可见</li>
+      <li>当前未同步的修改不会上传到新服务器</li>
+    </ul>
+    <p v-if="dirtyCount" class="switch-warn">
+      当前有 {{ dirtyCount }} 条未同步的修改，建议先取消并同步。
+    </p>
+    <div class="row-2">
+      <button class="submit secondary" @click="showServerSwitch = false">取消</button>
+      <button class="submit" :disabled="busy" @click="confirmServerSwitch">
+        {{ busy ? '切换中…' : '切换并重新登录' }}
+      </button>
+    </div>
+    <p v-if="modalError" class="error">{{ modalError }}</p>
+  </Modal>
 
   <BackupDialog
     v-if="backupMode"
@@ -2973,6 +3035,31 @@ h2 {
 }
 
 /* ---------- 设置弹窗 ---------- */
+.server-current {
+  margin: 6px 0 8px;
+  font-size: 11.5px;
+  color: var(--text-faint);
+  word-break: break-all;
+}
+
+.switch-points {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  color: var(--text-soft);
+  font-size: 12.5px;
+  line-height: 1.9;
+}
+
+.switch-warn {
+  margin: 12px 0 0;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: #fff4e5;
+  border: 1px solid #f3d6b4;
+  color: #8a4b17;
+  font-size: 12px;
+}
+
 .settings-section {
   padding: 14px 0;
   border-top: 1px solid var(--border);

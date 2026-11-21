@@ -5,6 +5,9 @@ use std::path::Path;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrgRow {
     pub org_id: String,
+    /// 所属服务器地址，用于多服务器数据隔离
+    #[serde(default)]
+    pub server: String,
     pub name: String,
     pub role: String,
     pub omk: String,
@@ -49,6 +52,7 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
         );
         CREATE TABLE IF NOT EXISTS orgs(
             org_id      TEXT PRIMARY KEY,
+            server      TEXT NOT NULL DEFAULT '',
             name        TEXT NOT NULL,
             role        TEXT NOT NULL,
             omk         TEXT NOT NULL,
@@ -93,6 +97,15 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
         conn.execute("ALTER TABLE items ADD COLUMN base_payload TEXT NOT NULL DEFAULT ''", [])?;
     }
 
+    let org_columns: Vec<String> = conn
+        .prepare("PRAGMA table_info(orgs)")?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .filter_map(Result::ok)
+        .collect();
+    if !org_columns.iter().any(|c| c == "server") {
+        conn.execute("ALTER TABLE orgs ADD COLUMN server TEXT NOT NULL DEFAULT ''", [])?;
+    }
+
     let columns: Vec<String> = conn
         .prepare("PRAGMA table_info(items)")?
         .query_map([], |row| row.get::<_, String>(1))?
@@ -108,19 +121,21 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     Ok(conn)
 }
 
-pub fn list_orgs(conn: &Connection) -> rusqlite::Result<Vec<OrgRow>> {
+pub fn list_orgs(conn: &Connection, server: &str) -> rusqlite::Result<Vec<OrgRow>> {
     let mut stmt = conn.prepare(
-        "SELECT org_id, name, role, omk, key_version, cursor, joined_at FROM orgs ORDER BY joined_at",
+        "SELECT org_id, server, name, role, omk, key_version, cursor, joined_at
+         FROM orgs WHERE server = ?1 ORDER BY joined_at",
     )?;
-    let rows = stmt.query_map([], |r| {
+    let rows = stmt.query_map(params![server], |r| {
         Ok(OrgRow {
             org_id: r.get(0)?,
-            name: r.get(1)?,
-            role: r.get(2)?,
-            omk: r.get(3)?,
-            key_version: r.get(4)?,
-            cursor: r.get(5)?,
-            joined_at: r.get(6)?,
+            server: r.get(1)?,
+            name: r.get(2)?,
+            role: r.get(3)?,
+            omk: r.get(4)?,
+            key_version: r.get(5)?,
+            cursor: r.get(6)?,
+            joined_at: r.get(7)?,
         })
     })?;
     rows.collect()
@@ -128,14 +143,15 @@ pub fn list_orgs(conn: &Connection) -> rusqlite::Result<Vec<OrgRow>> {
 
 pub fn upsert_org(conn: &Connection, org: &OrgRow) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT INTO orgs(org_id, name, role, omk, key_version, cursor, joined_at)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)
+        "INSERT INTO orgs(org_id, server, name, role, omk, key_version, cursor, joined_at)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
          ON CONFLICT(org_id) DO UPDATE SET
+            server = excluded.server,
             name = excluded.name,
             role = excluded.role,
             omk  = excluded.omk,
             key_version = excluded.key_version",
-        params![org.org_id, org.name, org.role, org.omk, org.key_version, org.cursor, org.joined_at],
+        params![org.org_id, org.server, org.name, org.role, org.omk, org.key_version, org.cursor, org.joined_at],
     )?;
     Ok(())
 }
@@ -323,4 +339,10 @@ pub fn adopt_locked(
         ],
     )?;
     Ok(())
+}
+
+
+/// 旧版本升级：把没有服务器标记的组织归到当前服务器一次。
+pub fn bind_legacy_orgs(conn: &Connection, server: &str) -> rusqlite::Result<usize> {
+    conn.execute("UPDATE orgs SET server = ?1 WHERE server = ''", params![server])
 }

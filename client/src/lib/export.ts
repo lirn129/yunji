@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { open, save } from '@tauri-apps/plugin-dialog'
-import { api, downloadBlob, uploadBlob } from './api'
+import { api, downloadBlob, serverUrl, uploadBlob } from './api'
 import { b64ToText, mimeFromName, safeFileName, utf8ToB64 } from './files'
 import type { Attachment, ItemRow, NotePayload, OrgRow, TodoPayload } from './types'
 
@@ -264,6 +264,7 @@ export async function restoreArchive(archive: KnotArchive): Promise<string> {
   const omk = await invoke<string>('new_omk')
   const org: OrgRow = {
     org_id: created.data.id,
+    server: serverUrl(),
     name: created.data.name,
     role: created.data.role,
     omk,

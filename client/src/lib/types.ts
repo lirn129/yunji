@@ -7,6 +7,7 @@ export interface IdentityInfo {
 
 export interface OrgRow {
   org_id: string
+  server: string
   name: string
   role: string
   omk: string
