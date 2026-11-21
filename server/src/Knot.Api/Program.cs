@@ -31,6 +31,7 @@ builder.Services.AddDbContext<KnotDbContext>(o =>
 
 builder.Services.AddSingleton<TokenService>();
 builder.Services.AddSingleton<ChangeHub>();
+builder.Services.AddSingleton<PresenceService>();
 builder.Services.AddHostedService<CleanupService>();
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 builder.Services.AddProblemDetails();
@@ -111,6 +112,7 @@ v1.MapOrgEndpoints();
 v1.MapOrgRotationEndpoints();
 v1.MapActivityEndpoints();
 v1.MapCommentEndpoints();
+v1.MapPresenceEndpoints();
 v1.MapItemEndpoints();
 v1.MapItemPolicyEndpoints();
 v1.MapBlobEndpoints();

@@ -74,6 +74,11 @@ watch(
 )
 
 watch(
+  () => session.selectedItemId,
+  () => void session.syncPresence(),
+)
+
+watch(
   () => [session.ready, session.identity, session.orgs.length] as const,
   () => {
     if (!session.ready || !session.identity) return
@@ -111,6 +116,17 @@ const addIdentityInput = ref('')
 const showDeleteAccount = ref(false)
 const deleteConfirm = ref('')
 const isDesktop = platform() !== 'android' && platform() !== 'ios'
+
+const presenceLabel = computed(() => {
+  const others = session.presence.filter((p) => p.accountId !== session.identity?.account_id)
+  if (others.length === 0) return ''
+  const names = Array.from(
+    new Set(others.map((p) => session.presenceNames[p.accountId] || `${p.accountId.slice(0, 4)}…`)),
+  )
+  const label = names.slice(0, 2).join('、') + (names.length > 2 ? ` 等 ${names.length} 人` : '')
+  const onThisItem = others.some((p) => p.itemId && p.itemId === session.selectedItemId)
+  return onThisItem ? `${label} 也在看这条` : `${label} 在线`
+})
 const showOnboarding = ref(false)
 const selectMode = ref(false)
 const selectedIds = ref<string[]>([])
@@ -1157,6 +1173,7 @@ async function logout() {
     <section v-else class="list">
       <header>
         <h2>{{ session.currentOrg?.name ?? '未选择组织' }}</h2>
+        <span v-if="presenceLabel" class="presence-pill">● {{ presenceLabel }}</span>
         <div class="list-actions">
           <button
             v-if="session.items.length"
@@ -3413,6 +3430,19 @@ h2 {
 
 .account-list li:last-child {
   border-bottom: none;
+}
+
+.presence-pill {
+  font-size: 10.5px;
+  color: var(--ok);
+  background: rgba(46, 160, 67, 0.1);
+  border-radius: 999px;
+  padding: 1px 8px;
+  margin-left: -4px;
+  white-space: nowrap;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .toggle-row {

@@ -280,6 +280,15 @@ export const api = {
     ),
   postAudit: (orgId: string, itemId: string, id: string, ciphertext: string) =>
     request(`/v1/orgs/${orgId}/items/${itemId}/audit`, { method: 'POST', body: { id, ciphertext } }),
+  presence: (orgId: string) =>
+    request<Array<{ accountId: string; deviceId: string; itemId: string | null; updatedAt: string }>>(
+      `/v1/orgs/${orgId}/presence`,
+    ),
+  touchPresence: (orgId: string, itemId: string | null) =>
+    request<Array<{ accountId: string; deviceId: string; itemId: string | null; updatedAt: string }>>(
+      `/v1/orgs/${orgId}/presence`,
+      { method: 'POST', body: { itemId } },
+    ),
   listComments: (orgId: string, itemId: string, take = 100) =>
     request<import('./types').CommentRow[]>(
       `/v1/orgs/${orgId}/items/${itemId}/comments?take=${take}`,

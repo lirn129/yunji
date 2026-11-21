@@ -264,3 +264,44 @@ MVP 用 SSE（比 SignalR 依赖少，移动端省电）；断线重连后走 `/
 | 写入 | 120 次/分钟/账号 |
 | 单条密文 | ≤ 1 MiB |
 | 单附件 | ≤ 100 MiB |
+
+
+## 评论 / 动态 / 在线 / 账号
+
+### GET /orgs/{orgId}/items/{itemId}/comments
+→ `[{ id, authorId, deviceId, createdAt, deleted, ciphertext|null }]`（倒序，默认 100 条）
+
+### POST /orgs/{orgId}/items/{itemId}/comments
+```json
+{ "id": "uuid", "ciphertext": "base64" }
+```
+→ `201`；评论正文由客户端用 `HKDF(root, "knot/comment/v1")` 加密，AAD = item_id。
+
+### DELETE /orgs/{orgId}/items/{itemId}/comments/{commentId}
+→ `204`。作者可删自己的评论，管理员/创建者可删任意；软删除后 `ciphertext` 置空。
+
+### GET /v1/activity?take=50&before=<iso>
+跨组织聚合审计与评论，按时间倒序（最多 100 条）：
+`[{ kind: "audit|comment", orgId, orgName, itemId, id, actorId, deviceId, createdAt, createdAtMs, ciphertext }]`
+
+### GET /orgs/{orgId}/presence
+→ `[{ accountId, deviceId, itemId|null, updatedAt }]`，45 秒无心跳自动过期。
+
+### POST /orgs/{orgId}/presence
+```json
+{ "itemId": "uuid|null" }
+```
+上报心跳（建议 15 秒），返回组织内当前在线列表。
+
+### POST /orgs/{orgId}/transfer-owner
+```json
+{ "accountId": "<base58>" }
+```
+→ `200 { ownerId, myRole: "admin", targetRole: "owner" }`。仅创建者可操作，目标须为现有成员。
+
+### DELETE /v1/me
+注销并删除账号数据：
+- 仍是多人组织创建者 → `409` 并列出组织，必须先转让或删除
+- 只有自己的组织会被整体删除（条目、附件、审计、版本、评论、邀请）
+- 其他组织：退出并删除密钥环与个人授权；评论保留占位
+- 服务端明确不阻止同一身份串重新注册（account_id 自证明），但数据已清空

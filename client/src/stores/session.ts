@@ -49,6 +49,7 @@ let unlistenChange: UnlistenFn | undefined
 let unlistenError: UnlistenFn | undefined
 let syncTimer: number | undefined
 let pollTimer: number | undefined
+let presenceTimer: number | undefined
 let reminderTimer: number | undefined
 let undoTimer: number | undefined
 let lastTodoRefresh = 0
@@ -135,6 +136,8 @@ export const useSession = defineStore('session', {
     server: serverUrl(),
     rotating: false,
     rotationStage: '',
+    presence: [] as Array<{ accountId: string; deviceId: string; itemId: string | null; updatedAt: string }>,
+    presenceNames: {} as Record<string, string>,
     keyRotationHint: false,
     displayName: '',
     orgs: [] as OrgRow[],
@@ -256,6 +259,7 @@ export const useSession = defineStore('session', {
       this.orgs = await invoke<OrgRow[]>('org_list', { server: this.server })
 
       if (!this.currentOrgId && this.orgs.length > 0) await this.selectOrg(this.orgs[0].org_id)
+      else if (this.currentOrgId) this.startPresence()
       await this.loadAllTodos()
       this.reminderLog = loadReminderLog()
       this.startReminderTimer()
@@ -857,9 +861,45 @@ export const useSession = defineStore('session', {
       this.view = 'org'
       this.activeTag = ''
       await this.reloadItems()
+      try {
+        const detail = await api.orgDetail(orgId)
+        this.presenceNames = Object.fromEntries(
+          detail.data.members.map((m) => [m.accountId, m.displayName || `${m.accountId.slice(0, 6)}…`]),
+        )
+      } catch {
+        this.presenceNames = {}
+      }
+      this.startPresence()
       await this.startRealtime()
       this.sync().catch(() => undefined)
       void this.loadAllTodos()
+    },
+
+    /** 上报在线/正在查看的条目，并拉取其他成员的状态（15 秒一次）。 */
+    async syncPresence() {
+      const org = this.currentOrg
+      if (!org) {
+        this.presence = []
+        return
+      }
+      try {
+        const res = await api.touchPresence(org.org_id, this.selectedItemId || null)
+        this.presence = res.data.filter((p) => p.accountId !== this.identity?.account_id)
+      } catch {
+        // 离线时忽略
+      }
+    },
+
+    startPresence() {
+      window.clearInterval(presenceTimer)
+      void this.syncPresence()
+      presenceTimer = window.setInterval(() => void this.syncPresence(), 15_000)
+    },
+
+    stopPresence() {
+      window.clearInterval(presenceTimer)
+      presenceTimer = undefined
+      this.presence = []
     },
 
     setView(view: 'org' | 'todos' | 'reminders') {
@@ -1053,6 +1093,7 @@ export const useSession = defineStore('session', {
       window.clearTimeout(syncTimer)
       window.clearInterval(pollTimer)
       pollTimer = undefined
+      this.stopPresence()
       unlistenChange?.()
       unlistenError?.()
       unlistenChange = undefined
