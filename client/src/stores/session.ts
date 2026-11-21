@@ -762,6 +762,17 @@ export const useSession = defineStore('session', {
       }
     },
 
+    /** 把组织所有权转让给成员；自己降为管理员。 */
+    async transferOwner(accountId: string) {
+      const org = this.currentOrg
+      if (!org) throw new Error('请先选择组织')
+      const res = await api.transferOwner(org.org_id, accountId)
+      await invoke('org_save', {
+        org: { ...org, role: res.data.myRole } satisfies OrgRow,
+      })
+      this.orgs = await invoke<OrgRow[]>('org_list', { server: this.server })
+    },
+
     async setMemberRole(accountId: string, role: string) {
       const org = this.currentOrg
       if (!org) return

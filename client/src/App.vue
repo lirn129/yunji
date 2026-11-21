@@ -598,6 +598,22 @@ async function importArchive() {
   }
 }
 
+async function transferOwner() {
+  if (!transferTarget.value) return
+  modalError.value = ''
+  busy.value = true
+  try {
+    await session.transferOwner(transferTarget.value.accountId)
+    transferTarget.value = null
+    await loadMembers()
+    flash('已转让组织所有权，你现在是管理员')
+  } catch (error) {
+    modalError.value = errorMessage(error)
+  } finally {
+    busy.value = false
+  }
+}
+
 async function changeRole(accountId: string, role: string) {
   modalError.value = ''
   try {
@@ -659,6 +675,7 @@ async function saveRename() {
 }
 
 const confirmRotate = ref(false)
+const transferTarget = ref<OrgDetail['members'][number] | null>(null)
 
 async function removeMember(accountId: string) {
   modalError.value = ''
@@ -1282,6 +1299,14 @@ async function logout() {
         </select>
         <span v-else class="role-pill">{{ m.role === 'owner' ? '创建者' : m.role === 'admin' ? '管理员' : '成员' }}</span>
         <button
+          v-if="isOwner && m.role !== 'owner' && m.accountId !== session.identity?.account_id"
+          class="mini"
+          title="把组织所有权转让给该成员"
+          @click="transferTarget = m"
+        >
+          转让
+        </button>
+        <button
           v-if="canManage && m.role !== 'owner' && m.accountId !== session.identity?.account_id"
           class="mini danger"
           @click="removeMember(m.accountId)"
@@ -1304,6 +1329,18 @@ async function logout() {
       </li>
       <p v-if="invites.length === 0" class="empty-hint">还没有邀请记录</p>
     </ul>
+
+    <div v-if="transferTarget" class="transfer-confirm">
+      <p>
+        把「{{ session.currentOrg?.name }}」转让给
+        <b>{{ transferTarget.displayName || transferTarget.accountId.slice(0, 8) }}</b>？
+        转让后你会变为管理员，只有对方能删除组织或轮换关键设置。
+      </p>
+      <div class="rotate-actions">
+        <button class="submit secondary" :disabled="busy" @click="transferOwner">确认转让</button>
+        <button class="ghost" @click="transferTarget = null">取消</button>
+      </div>
+    </div>
 
     <div v-if="isOwner && tab === 'members'" class="rotate-block">
       <div class="rotate-head">
@@ -3149,6 +3186,21 @@ h2 {
   border: 1px solid #f3d6b4;
   color: #8a4b17;
   font-size: 12px;
+}
+
+.transfer-confirm {
+  margin-top: 12px;
+  padding: 11px;
+  border: 1px solid #f3d6b4;
+  border-radius: 10px;
+  background: #fff8ef;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: #7a4a1c;
+}
+
+.transfer-confirm p {
+  margin: 0;
 }
 
 .rotate-identity {

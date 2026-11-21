@@ -13,6 +13,7 @@ public static class OrgEndpoints
     public record CreateInviteRequest(string? InviteId, string? SecretHash, int? ExpiresInHours, int? MaxUses, string? Label);
     public record JoinRequest(string? Secret, string? DeviceName, string? Platform);
     public record SetRoleRequest(string? Role);
+    public record TransferOwnerRequest(string? AccountId);
     public record RotateBeginRequest(int? KeyVersion);
     public record RotateKeyringEntry(string? AccountId, string? Wrapped);
     public record RotateKeyringRequest(List<RotateKeyringEntry>? Entries);
@@ -26,6 +27,7 @@ public static class OrgEndpoints
         group.MapDelete("/orgs/{orgId}", DeleteAsync).RequireAuthorization();
         group.MapDelete("/orgs/{orgId}/members/{accountId}", RemoveMemberAsync).RequireAuthorization();
         group.MapPatch("/orgs/{orgId}/members/{accountId}", SetRoleAsync).RequireAuthorization();
+        group.MapPost("/orgs/{orgId}/transfer-owner", TransferOwnerAsync).RequireAuthorization();
         group.MapPost("/orgs/{orgId}/leave", LeaveAsync).RequireAuthorization();
         group.MapPost("/orgs/{orgId}/invites", CreateInviteAsync).RequireAuthorization();
         group.MapGet("/orgs/{orgId}/invites", ListInvitesAsync).RequireAuthorization();
@@ -214,6 +216,31 @@ public static class OrgEndpoints
         await db.SaveChangesAsync(ct);
         ctx.Response.Headers["X-Recommend-Key-Rotation"] = "true";
         return Results.NoContent();
+    }
+
+    private static async Task<IResult> TransferOwnerAsync(string orgId, TransferOwnerRequest req, KnotDbContext db, HttpContext ctx, CancellationToken ct)
+    {
+        var me = await db.FindMembershipAsync(orgId, ctx.User.AccountId());
+        if (me is null) return ApiError.Forbidden("不是该组织成员");
+        if (me.Role != OrgRoles.Owner) return ApiError.Forbidden("只有创建者可以转让所有权");
+
+        var accountId = req.AccountId?.Trim();
+        if (string.IsNullOrEmpty(accountId)) return ApiError.BadRequest("accountId 不能为空");
+        if (accountId == me.AccountId) return ApiError.BadRequest("不能转让给自己");
+
+        var target = await db.FindMembershipAsync(orgId, accountId);
+        if (target is null) return ApiError.NotFound("目标成员不存在或已退出");
+        if (target.Role == OrgRoles.Owner) return ApiError.BadRequest("目标已经是创建者");
+
+        var org = await db.RequireOrgAsync(orgId);
+        if (org is null) return ApiError.NotFound("组织不存在");
+
+        org.OwnerId = target.AccountId;
+        target.Role = OrgRoles.Owner;
+        me.Role = OrgRoles.Admin;
+        await db.SaveChangesAsync(ct);
+
+        return Results.Json(new { ownerId = org.OwnerId, myRole = me.Role, targetRole = target.Role });
     }
 
     private static async Task<IResult> SetRoleAsync(string orgId, string accountId, SetRoleRequest req, KnotDbContext db, HttpContext ctx, CancellationToken ct)

@@ -114,6 +114,36 @@ public class RotationTests(ApiFactory factory) : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task OwnerTransfer_MovesOwnershipAndRoles()
+    {
+        var ctx = await SetupAsync();
+
+        var memberTry = await ctx.Member.PostAsJsonAsync($"/v1/orgs/{ctx.OrgId}/transfer-owner",
+            new { accountId = ctx.MemberId.AccountId });
+        Assert.Equal(HttpStatusCode.Forbidden, memberTry.StatusCode);
+
+        var transfer = await ctx.Owner.PostAsJsonAsync($"/v1/orgs/{ctx.OrgId}/transfer-owner",
+            new { accountId = ctx.MemberId.AccountId });
+        Assert.Equal(HttpStatusCode.OK, transfer.StatusCode);
+
+        var oldDetail = await ctx.Owner.GetAsync($"/v1/orgs/{ctx.OrgId}");
+        using var oldDoc = await oldDetail.ReadJsonAsync();
+        Assert.Equal("admin", oldDoc.RootElement.GetProperty("role").GetString());
+
+        var newDetail = await ctx.Member.GetAsync($"/v1/orgs/{ctx.OrgId}");
+        using var newDoc = await newDetail.ReadJsonAsync();
+        Assert.Equal("owner", newDoc.RootElement.GetProperty("role").GetString());
+
+        // 原创建者已不能删除组织
+        var del = await ctx.Owner.DeleteAsync($"/v1/orgs/{ctx.OrgId}", 0);
+        Assert.Equal(HttpStatusCode.Forbidden, del.StatusCode);
+
+        var self = await ctx.Member.PostAsJsonAsync($"/v1/orgs/{ctx.OrgId}/transfer-owner",
+            new { accountId = ctx.MemberId.AccountId });
+        Assert.Equal(HttpStatusCode.BadRequest, self.StatusCode);
+    }
+
+    [Fact]
     public async Task RemovedMember_LosesKeyring()
     {
         var ctx = await SetupAsync();

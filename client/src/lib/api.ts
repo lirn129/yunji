@@ -285,6 +285,11 @@ export const api = {
     ),
   deleteBlob: (orgId: string, blobId: string) =>
     request(`/v1/orgs/${orgId}/blobs/${blobId}`, { method: 'DELETE' }),
+  transferOwner: (orgId: string, accountId: string) =>
+    request<{ ownerId: string; myRole: string; targetRole: string }>(`/v1/orgs/${orgId}/transfer-owner`, {
+      method: 'POST',
+      body: { accountId },
+    }),
   setMemberRole: (orgId: string, accountId: string, role: string) =>
     request(`/v1/orgs/${orgId}/members/${accountId}`, { method: 'PATCH', body: { role } }),
 }
