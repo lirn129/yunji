@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { MonitorSmartphone, ScanLine, ShieldCheck, Users } from 'lucide-vue-next'
+import { invoke } from '@tauri-apps/api/core'
+import { MonitorSmartphone, ScanLine, Server, ShieldCheck, Users } from 'lucide-vue-next'
 import { useSession } from '../stores/session'
-import { errorMessage, platform } from '../lib/api'
+import { errorMessage, normalizeServerUrl, platform, serverUrl, setServerUrl } from '../lib/api'
 
 const session = useSession()
 const mode = ref<'create' | 'import'>('create')
@@ -13,7 +14,47 @@ const error = ref('')
 
 const canScan = platform() === 'android' || platform() === 'ios'
 
+const serverInput = ref(serverUrl())
+const testing = ref(false)
+const serverState = ref<'idle' | 'ok' | 'fail'>('idle')
+const serverError = ref('')
+
+function applyServer() {
+  const next = normalizeServerUrl(serverInput.value)
+  serverInput.value = next
+  if (next !== serverUrl()) setServerUrl(next)
+  return next
+}
+
+async function testServer() {
+  testing.value = true
+  serverState.value = 'idle'
+  serverError.value = ''
+  try {
+    const url = normalizeServerUrl(serverInput.value)
+    const result = await invoke<{ status: number; body: string }>('http_request', {
+      method: 'GET',
+      url: `${url}/healthz`,
+      body: null,
+      headers: {},
+    })
+    if (result.status === 200) {
+      serverState.value = 'ok'
+      serverInput.value = url
+    } else {
+      serverState.value = 'fail'
+      serverError.value = `服务器返回 ${result.status}`
+    }
+  } catch (e) {
+    serverState.value = 'fail'
+    serverError.value = errorMessage(e)
+  } finally {
+    testing.value = false
+  }
+}
+
 async function create() {
+  try { applyServer() } catch (e) { error.value = errorMessage(e); return }
   busy.value = true
   error.value = ''
   try {
@@ -26,6 +67,7 @@ async function create() {
 }
 
 async function scanIdentity() {
+  try { applyServer() } catch (e) { error.value = errorMessage(e); return }
   error.value = ''
   scanning.value = true
   try {
@@ -63,6 +105,7 @@ async function importIdentity() {
     error.value = '请粘贴身份串'
     return
   }
+  try { applyServer() } catch (e) { error.value = errorMessage(e); return }
   busy.value = true
   error.value = ''
   try {
@@ -116,6 +159,24 @@ async function importIdentity() {
     </section>
 
     <section class="card">
+      <div class="server-block">
+        <div class="server-head">
+          <span class="server-label"><Server :size="14" /> 服务器</span>
+          <span v-if="serverState === 'ok'" class="server-state ok">连接正常</span>
+          <span v-else-if="serverState === 'fail'" class="server-state fail">无法连接</span>
+        </div>
+        <div class="server-row">
+          <input v-model="serverInput" class="input mono server-input" placeholder="http://host:8800" spellcheck="false" />
+          <button class="test-btn" :disabled="testing" @click="testServer">
+            {{ testing ? '测试中…' : '测试' }}
+          </button>
+        </div>
+        <p class="server-hint">
+          首次使用请填写你的 Knot 服务端地址；可以先用「测试」确认连通性。
+        </p>
+        <p v-if="serverError" class="server-error">{{ serverError }}</p>
+      </div>
+
       <h2>{{ mode === 'create' ? '创建身份' : '恢复身份' }}</h2>
       <p class="card-sub">
         {{ mode === 'create' ? '在本机生成一串身份串，作为账号与恢复码。' : '粘贴已有的身份串，恢复账号与全部组织。' }}
@@ -284,6 +345,84 @@ h1 {
   border-radius: 20px;
   padding: 30px;
   box-shadow: var(--shadow-lg);
+}
+
+.server-block {
+  margin-bottom: 18px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-inset);
+}
+
+.server-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.server-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-soft);
+}
+
+.server-state {
+  font-size: 11px;
+}
+
+.server-state.ok {
+  color: var(--ok);
+}
+
+.server-state.fail {
+  color: var(--danger);
+}
+
+.server-row {
+  display: flex;
+  gap: 8px;
+}
+
+.server-input {
+  flex: 1;
+  font-size: 12px;
+}
+
+.test-btn {
+  padding: 0 14px;
+  border-radius: 9px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  color: var(--text-soft);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.test-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.test-btn:disabled {
+  opacity: 0.6;
+}
+
+.server-hint {
+  margin: 8px 0 0;
+  font-size: 11px;
+  color: var(--text-faint);
+  line-height: 1.6;
+}
+
+.server-error {
+  margin: 6px 0 0;
+  font-size: 11.5px;
+  color: var(--danger);
 }
 
 .card h2 {

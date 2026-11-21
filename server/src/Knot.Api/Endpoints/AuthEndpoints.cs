@@ -12,8 +12,8 @@ public static class AuthEndpoints
 {
     private static readonly TimeSpan ChallengeTtl = TimeSpan.FromMinutes(5);
 
-    public record ChallengeRequest(string? AccountId);
     public record VerifyRequest(string? ChallengeId, string? Signature, string? DeviceId, string? DeviceName, string? Platform, string? PublicKey);
+    public record ChallengeRequest(string? AccountId, string? EncPublicKey);
     public record RefreshRequest(string? RefreshToken);
     public record RenameRequest(string? DisplayName);
 
@@ -28,10 +28,93 @@ public static class AuthEndpoints
         group.MapDelete("/me/devices/{deviceId}", RevokeDeviceAsync).RequireAuthorization();
         group.MapGet("/me/keyring", GetKeyringAsync).RequireAuthorization();
         group.MapPut("/me/keyring/{orgId}", PutKeyringAsync).RequireAuthorization();
+        group.MapPost("/me/rotate-identity", RotateIdentityAsync).RequireAuthorization();
         return group;
     }
 
     public record KeyringPutRequest(string? Wrapped);
+    public record RotateIdentityRequest(string? NewAccountId, string? NewSignPublicKey, string? NewEncPublicKey, string? Proof);
+
+    /// <summary>身份轮换消息：客户端用新身份的 Ed25519 私钥签名，防止误填或丢失新身份。</summary>
+    public static string RotateMessage(string oldAccountId, string newAccountId)
+        => $"knot-identity-v1\n{oldAccountId}\n{newAccountId}";
+
+    /// <summary>
+    /// 把当前身份换成新身份：迁移组织成员关系、所有权、条目级授权与设备，
+    /// 清空旧身份的密钥环，并停用旧身份。持有旧身份串的人从此无法再登录或访问组织。
+    /// </summary>
+    private static async Task<IResult> RotateIdentityAsync(RotateIdentityRequest req, KnotDbContext db, HttpContext ctx, CancellationToken ct)
+    {
+        var oldAccountId = ctx.User.AccountId();
+        if (string.IsNullOrWhiteSpace(req.NewAccountId) || string.IsNullOrWhiteSpace(req.NewSignPublicKey)
+            || string.IsNullOrWhiteSpace(req.NewEncPublicKey) || string.IsNullOrWhiteSpace(req.Proof))
+            return ApiError.BadRequest("newAccountId / newSignPublicKey / newEncPublicKey / proof 均为必填");
+
+        byte[] newSignPk, newEncPk, proof, decoded;
+        try
+        {
+            newSignPk = Convert.FromBase64String(req.NewSignPublicKey);
+            newEncPk = Convert.FromBase64String(req.NewEncPublicKey);
+            proof = Convert.FromBase64String(req.Proof);
+            decoded = Identity.DecodeAccountId(req.NewAccountId.Trim());
+        }
+        catch (FormatException e) { return ApiError.BadRequest(e.Message); }
+
+        if (!CryptographicOperations.FixedTimeEquals(decoded, newSignPk))
+            return ApiError.BadRequest("newAccountId 与 newSignPublicKey 不匹配");
+        if (newEncPk.Length != 32) return ApiError.BadRequest("newEncPublicKey 必须是 32 字节");
+        if (req.NewAccountId == oldAccountId) return ApiError.BadRequest("新旧身份不能相同");
+
+        var message = RotateMessage(oldAccountId, req.NewAccountId.Trim());
+        if (!Signatures.Verify(newSignPk, System.Text.Encoding.UTF8.GetBytes(message), proof))
+            return ApiError.BadRequest("新身份签名校验失败");
+
+        var now = DateTime.UtcNow;
+        var old = await db.Accounts.FirstOrDefaultAsync(a => a.Id == oldAccountId, ct);
+        if (old is null || old.DisabledAt is not null) return ApiError.Unauthorized("当前身份不可用");
+        if (await db.Accounts.AnyAsync(a => a.Id == req.NewAccountId, ct))
+            return ApiError.Conflict("新身份对应的账号已存在，请重新生成身份串");
+
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+        var replacement = new Account
+        {
+            Id = req.NewAccountId.Trim(),
+            SignPk = newSignPk,
+            EncPk = newEncPk,
+            CreatedAt = now,
+            LastSeenAt = now,
+        };
+        db.Accounts.Add(replacement);
+        // 先落新账号，避免成员行更新时外键指向尚不存在的账号
+        await db.SaveChangesAsync(ct);
+
+        // 组织成员关系（account_id 是主键的一部分，EF 不允许直接改，用 SQL 迁移）
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"UPDATE org_members SET account_id = {replacement.Id} WHERE account_id = {oldAccountId}", ct);
+
+        var owned = await db.Orgs.Where(o => o.OwnerId == oldAccountId).ToListAsync(ct);
+        foreach (var org in owned) org.OwnerId = replacement.Id;
+
+        // 条目级授权（按人配置的部分）
+        var acls = await db.ItemAcls
+            .Where(r => r.PrincipalType == PrincipalTypes.User && r.PrincipalId == oldAccountId)
+            .ToListAsync(ct);
+        foreach (var rule in acls) rule.PrincipalId = replacement.Id;
+
+        // 旧身份的密钥环、刷新令牌与设备全部失效
+        await db.AccountKeyrings.Where(k => k.AccountId == oldAccountId).ExecuteDeleteAsync(ct);
+        var tokens = await db.RefreshTokens.Where(t => t.AccountId == oldAccountId && !t.Revoked).ToListAsync(ct);
+        foreach (var token in tokens) token.Revoked = true;
+        var devices = await db.Devices.Where(d => d.AccountId == oldAccountId).ToListAsync(ct);
+        foreach (var device in devices) device.Revoked = true;
+
+        old.DisabledAt = now;
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+
+        return Results.Json(new { accountId = replacement.Id, rotatedAt = now });
+    }
 
     private static async Task<IResult> GetKeyringAsync(KnotDbContext db, HttpContext ctx, CancellationToken ct)
     {
@@ -94,14 +177,25 @@ public static class AuthEndpoints
         try { pubKey = Identity.DecodeAccountId(req.AccountId.Trim()); }
         catch (FormatException e) { return ApiError.BadRequest(e.Message); }
 
+        byte[]? encPk = null;
+        if (!string.IsNullOrWhiteSpace(req.EncPublicKey))
+        {
+            try { encPk = Convert.FromBase64String(req.EncPublicKey); }
+            catch (FormatException) { return ApiError.BadRequest("encPublicKey 必须是 Base64"); }
+            if (encPk.Length != 32) return ApiError.BadRequest("encPublicKey 必须是 32 字节");
+        }
+
         var now = DateTime.UtcNow;
         var account = await db.Accounts.FirstOrDefaultAsync(a => a.Id == req.AccountId, ct);
+        if (account?.DisabledAt is not null)
+            return ApiError.Forbidden("该身份已轮换或停用，请使用新的身份串");
         if (account is null)
         {
             account = new Account
             {
                 Id = req.AccountId,
                 SignPk = pubKey,
+                EncPk = encPk,
                 CreatedAt = now,
                 LastSeenAt = now,
             };
@@ -110,6 +204,7 @@ public static class AuthEndpoints
         else
         {
             account.LastSeenAt = now;
+            if (encPk is not null) account.EncPk = encPk;
         }
 
         var challenge = new AuthChallenge
@@ -158,6 +253,8 @@ public static class AuthEndpoints
         await db.SaveChangesAsync(ct);
 
         var account = await db.Accounts.FirstAsync(a => a.Id == challenge.AccountId, ct);
+        if (account.DisabledAt is not null)
+            return ApiError.Forbidden("该身份已轮换或停用，请使用新的身份串");
         if (!CryptographicOperations.FixedTimeEquals(account.SignPk, publicKey))
             return ApiError.Unauthorized("公钥与账号不匹配");
 
@@ -165,7 +262,7 @@ public static class AuthEndpoints
         if (!Signatures.Verify(account.SignPk, message, signature))
             return ApiError.Unauthorized("签名校验失败");
 
-        var device = await db.Devices.FirstOrDefaultAsync(d => d.Id == req.DeviceId && d.AccountId == account.Id, ct);
+        var device = await db.Devices.FirstOrDefaultAsync(d => d.Id == req.DeviceId, ct);
         if (device is null)
         {
             device = new Device
@@ -180,6 +277,8 @@ public static class AuthEndpoints
         }
         else
         {
+            // 同一安装切换了身份串：设备改挂到新账号，旧账号的其他设备不受影响
+            device.AccountId = account.Id;
             device.Name = string.IsNullOrWhiteSpace(req.DeviceName) ? device.Name : req.DeviceName.Trim();
             device.Platform = platform;
             device.LastSeenAt = now;
@@ -227,6 +326,7 @@ public static class AuthEndpoints
 
         var device = await db.Devices.FirstOrDefaultAsync(d => d.Id == record.DeviceId, ct);
         if (device is null || device.Revoked) return ApiError.Unauthorized("设备已被撤销");
+        if (device.AccountId != record.AccountId) return ApiError.Unauthorized("设备已绑定其他身份");
 
         record.Revoked = true;
         var now = DateTime.UtcNow;

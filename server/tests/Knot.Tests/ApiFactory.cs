@@ -48,7 +48,11 @@ public sealed class TestIdentity
         var http = factory.Anonymous();
         http.DefaultRequestHeaders.Authorization = null;
 
-        var challengeResponse = await http.PostAsJsonAsync("/v1/auth/challenge", new { accountId = AccountId });
+        var challengeResponse = await http.PostAsJsonAsync("/v1/auth/challenge", new
+        {
+            accountId = AccountId,
+            encPublicKey = Convert.ToBase64String(Keys.EncPublicKey),
+        });
         challengeResponse.EnsureSuccessStatusCode();
         using var challenge = JsonDocument.Parse(await challengeResponse.Content.ReadAsStringAsync());
         var challengeId = challenge.RootElement.GetProperty("challengeId").GetString()!;

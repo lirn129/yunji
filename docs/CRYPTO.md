@@ -127,6 +127,20 @@ root = OMK（组织条目）| personal（私有条目）
 - 字段级 diff 由客户端在推送前计算（对比 `base_payload`）
 - 私有条目的审计同样用 personal 加密，其他成员不可读
 
+### 审计链（防静默删改）
+
+每条审计记录带条目内序号 `seq`、前一条哈希 `prev_hash` 与本条哈希 `hash`：
+
+```
+canonical = "knot-audit-v1\n{org_id}\n{item_id}\n{seq}\n{prev_hash}\n{id}\n{actor_id}\n{device_id}\n{created_at_ms}\n{ciphertext_b64}"
+hash = lowercase_hex(SHA-256(canonical))
+```
+
+- 客户端加载历史时逐条重算哈希并检查 `seq` 连续、`prev_hash` 衔接
+- 同时在本机记住最新链头（`seq:hash`）：服务端若删除尾部、替换某条记录，会与本地链头不一致
+- 服务端仍可整体回滚整条链（需要客户端从未见过新记录），但任何被客户端看过的删改都会被发现
+- 升级前的旧记录 `seq=0`，不参与链校验；链从第一条新记录重新开始
+
 ## 7. 可移植组织备份（.knotorg）
 
 ```
@@ -167,7 +181,42 @@ selfbox = eph_pk(32) || nonce(12) || AES-256-GCM(
 - 新设备用同一身份串登录 → 拉取 → 用 `enc_secret` 解开 → 恢复全部组织
 - 服务端始终无法解开（DH 的私钥部分永远在客户端）
 
-## 10. 令牌
+## 10. 密钥轮换与身份轮换
+
+### 组织密钥轮换（移除成员后必做）
+
+```
+新 OMK = random(32)
+条目：open_item(旧 OMK, ciphertext) → seal_item(新 OMK, payload)
+附件：open_blob(旧 OMK, blob) → seal_blob(新 OMK, 新 blob_id) → 改写 payload.attachments[].id
+信封：JSON 数组 [旧 OMK…, 新 OMK] → seal_to(成员 enc_pk, aad = org_id)
+```
+
+1. `POST /orgs/{orgId}/rotation/begin`：组织进入轮换态，版本目标 = 当前 +1
+2. 轮换期间服务端拒绝其它版本密钥的写入与删除，避免旧密钥内容残留
+3. 创建者重新封装所有条目与附件，再把「OMK 历史数组」逐一密封给当前成员的 X25519 公钥
+4. `PUT /orgs/{orgId}/rotation/keyring` 托管信封；`POST /rotation/complete` 校验全员到手后提升 `key_version`
+5. 成员下次同步发现 `keyVersion` 变大 → 取回自己的信封 → 解开得到新 OMK 与历史，重置游标重拉
+
+- 被移除成员的密钥环行会立即删除；它保留的旧 OMK 只能解开**轮换前**的密文
+- 条目密码锁定的条目与 OMK 无关（由密码派生），无需重新封装
+- 私有条目用个人密钥，轮换不影响
+- 中断后重试：新 OMK 暂存在发起设备的本地库里，再次点击会继续
+
+### 身份轮换（身份串泄露应急）
+
+```
+message = "knot-identity-v1\n{old_account_id}\n{new_account_id}"
+proof   = Ed25519_sign(new_identity_seed, message)
+```
+
+1. 客户端生成新身份（不落盘），用新私钥签名证明持有
+2. `POST /me/rotate-identity`：创建新账号，迁移组织成员关系、组织所有权、条目级授权；
+   删除旧账号的密钥环、撤销其刷新令牌与设备，并把旧账号标记为停用
+3. 旧身份：不能再登录；即使旧 access token 未过期，也已不是任何组织成员
+4. 新身份登录后，对每个自己拥有的组织执行一次密钥轮换，旧身份从此解不开新内容
+
+## 11. 令牌
 
 ```
 JWT HS256(server_secret)  claims: { sub: <account_id>, dev: <device_id>, org: null, iat, exp, iss:"knot" }
@@ -175,7 +224,7 @@ access  24h
 refresh 30d（绑定 device_id，可撤销）
 ```
 
-## 11. 测试向量
+## 12. 测试向量
 
 已落盘为 `docs/test-vectors.json`（由 `server/tools/Knot.Vectors` 生成），Rust 侧 `crypto::tests::parity_with_server_vectors` 断言逐字节一致。覆盖：
 
@@ -186,9 +235,10 @@ refresh 30d（绑定 device_id，可撤销）
 5. Base58 编解码边界（前导零、空、非法字符）
 6. CRC32 校验位错误必须拒绝
 
-## 12. 已知限制（须在 UI 与文档中明示）
+## 13. 已知限制（须在 UI 与文档中明示）
 
-- 身份串泄露 = 账号完全失守，且无法通过服务端找回
-- 组织成员被移除后，若不轮换 OMK，其历史数据仍可解密
+- 身份串泄露后可用「轮换身份」止损，但会话中途被截获的内容无法追回
+- 组织成员被移除后必须轮换 OMK；轮换前它已下载的旧密文无法追回
+- 审计链只能发现删改，不能阻止服务端整体丢弃最近记录（从未被客户端见过的部分）
 - 无元数据保护：服务端可见「谁在何时改了哪条记录」的时序与大小
 - 附件大小与条目数量对服务端可见

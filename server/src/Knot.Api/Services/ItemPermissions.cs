@@ -24,6 +24,10 @@ public static class ItemPermissions
         if (item is null) return false;
         if (item.CreatedBy == accountId) return true;
 
+        // 密码锁定条目：服务端无法验证密码，因此默认只允许创建者/管理员写入，
+        // 避免没有密码的成员覆盖或删除密文（即使 ACL 授予了编辑权）。
+        if (IsPasswordLocked(item)) return false;
+
         var rules = await db.ItemAcls
             .Where(r => r.OrgId == orgId && r.ItemId == itemId)
             .ToListAsync();
@@ -47,6 +51,10 @@ public static class ItemPermissions
             _ => false,
         };
     }
+
+    /// <summary>wrapped_key v2：0x02 || salt(16) || AEAD(60)，共 77 字节。</summary>
+    public static bool IsPasswordLocked(Item item)
+        => item.WrappedKey.Length == 77 && item.WrappedKey[0] == 0x02;
 
     public static bool CanCreate(Organization org, string role)
         => org.CreatePolicy != "admins" || OrgRoles.CanManage(role);

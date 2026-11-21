@@ -11,6 +11,9 @@ pub struct OrgRow {
     pub name: String,
     pub role: String,
     pub omk: String,
+    /// 历史 OMK（JSON 数组，旧→新），旧版本密文/审计仍可解开
+    #[serde(default)]
+    pub omk_history: String,
     pub key_version: i64,
     pub cursor: i64,
     pub joined_at: String,
@@ -56,6 +59,7 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
             name        TEXT NOT NULL,
             role        TEXT NOT NULL,
             omk         TEXT NOT NULL,
+            omk_history TEXT NOT NULL DEFAULT '[]',
             key_version INTEGER NOT NULL DEFAULT 1,
             cursor      INTEGER NOT NULL DEFAULT 0,
             joined_at   TEXT NOT NULL
@@ -105,6 +109,9 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     if !org_columns.iter().any(|c| c == "server") {
         conn.execute("ALTER TABLE orgs ADD COLUMN server TEXT NOT NULL DEFAULT ''", [])?;
     }
+    if !org_columns.iter().any(|c| c == "omk_history") {
+        conn.execute("ALTER TABLE orgs ADD COLUMN omk_history TEXT NOT NULL DEFAULT '[]'", [])?;
+    }
 
     let columns: Vec<String> = conn
         .prepare("PRAGMA table_info(items)")?
@@ -123,7 +130,7 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
 
 pub fn list_orgs(conn: &Connection, server: &str) -> rusqlite::Result<Vec<OrgRow>> {
     let mut stmt = conn.prepare(
-        "SELECT org_id, server, name, role, omk, key_version, cursor, joined_at
+        "SELECT org_id, server, name, role, omk, omk_history, key_version, cursor, joined_at
          FROM orgs WHERE server = ?1 ORDER BY joined_at",
     )?;
     let rows = stmt.query_map(params![server], |r| {
@@ -133,9 +140,10 @@ pub fn list_orgs(conn: &Connection, server: &str) -> rusqlite::Result<Vec<OrgRow
             name: r.get(2)?,
             role: r.get(3)?,
             omk: r.get(4)?,
-            key_version: r.get(5)?,
-            cursor: r.get(6)?,
-            joined_at: r.get(7)?,
+            omk_history: r.get(5)?,
+            key_version: r.get(6)?,
+            cursor: r.get(7)?,
+            joined_at: r.get(8)?,
         })
     })?;
     rows.collect()
@@ -143,15 +151,16 @@ pub fn list_orgs(conn: &Connection, server: &str) -> rusqlite::Result<Vec<OrgRow
 
 pub fn upsert_org(conn: &Connection, org: &OrgRow) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT INTO orgs(org_id, server, name, role, omk, key_version, cursor, joined_at)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+        "INSERT INTO orgs(org_id, server, name, role, omk, omk_history, key_version, cursor, joined_at)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT(org_id) DO UPDATE SET
             server = excluded.server,
             name = excluded.name,
             role = excluded.role,
             omk  = excluded.omk,
+            omk_history = excluded.omk_history,
             key_version = excluded.key_version",
-        params![org.org_id, org.server, org.name, org.role, org.omk, org.key_version, org.cursor, org.joined_at],
+        params![org.org_id, org.server, org.name, org.role, org.omk, org.omk_history, org.key_version, org.cursor, org.joined_at],
     )?;
     Ok(())
 }
@@ -159,6 +168,11 @@ pub fn upsert_org(conn: &Connection, org: &OrgRow) -> rusqlite::Result<()> {
 pub fn remove_org(conn: &Connection, org_id: &str) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM items WHERE org_id = ?1", params![org_id])?;
     conn.execute("DELETE FROM orgs WHERE org_id = ?1", params![org_id])?;
+    Ok(())
+}
+
+pub fn reset_cursor(conn: &Connection, org_id: &str) -> rusqlite::Result<()> {
+    conn.execute("UPDATE orgs SET cursor = 0 WHERE org_id = ?1", params![org_id])?;
     Ok(())
 }
 

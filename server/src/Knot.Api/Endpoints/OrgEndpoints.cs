@@ -13,6 +13,9 @@ public static class OrgEndpoints
     public record CreateInviteRequest(string? InviteId, string? SecretHash, int? ExpiresInHours, int? MaxUses, string? Label);
     public record JoinRequest(string? Secret, string? DeviceName, string? Platform);
     public record SetRoleRequest(string? Role);
+    public record RotateBeginRequest(int? KeyVersion);
+    public record RotateKeyringEntry(string? AccountId, string? Wrapped);
+    public record RotateKeyringRequest(List<RotateKeyringEntry>? Entries);
 
     public static RouteGroupBuilder MapOrgEndpoints(this RouteGroupBuilder group)
     {
@@ -133,6 +136,7 @@ public static class OrgEndpoints
             createPolicy = org.CreatePolicy,
             revCounter = org.RevCounter,
             createdAt = org.CreatedAt,
+            rotationInProgress = org.RotationInProgress,
             members = members
                 .OrderBy(x => x.m.Role == OrgRoles.Owner ? 0 : x.m.Role == OrgRoles.Admin ? 1 : 2)
                 .Select(x => new
@@ -143,6 +147,7 @@ public static class OrgEndpoints
                     keyVersion = x.m.KeyVersion,
                     joinedAt = x.m.JoinedAt,
                     deviceCount = deviceCounts.GetValueOrDefault(x.m.AccountId),
+                    encPublicKey = x.a.EncPk is null ? null : Convert.ToBase64String(x.a.EncPk),
                 }),
         });
     }
@@ -203,6 +208,9 @@ public static class OrgEndpoints
             return ApiError.Forbidden("只有创建者能移除管理员");
 
         target.RemovedAt = DateTime.UtcNow;
+        await db.AccountKeyrings
+            .Where(k => k.AccountId == accountId && k.OrgId == orgId)
+            .ExecuteDeleteAsync(ct);
         await db.SaveChangesAsync(ct);
         ctx.Response.Headers["X-Recommend-Key-Rotation"] = "true";
         return Results.NoContent();
@@ -234,6 +242,9 @@ public static class OrgEndpoints
         if (me is null) return ApiError.NotFound("不是该组织成员");
         if (me.Role == OrgRoles.Owner) return ApiError.BadRequest("创建者不能退出，请先转让或删除组织");
         me.RemovedAt = DateTime.UtcNow;
+        await db.AccountKeyrings
+            .Where(k => k.AccountId == me.AccountId && k.OrgId == orgId)
+            .ExecuteDeleteAsync(ct);
         await db.SaveChangesAsync(ct);
         return Results.NoContent();
     }

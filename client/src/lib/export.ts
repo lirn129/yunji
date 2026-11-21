@@ -268,6 +268,7 @@ export async function restoreArchive(archive: KnotArchive): Promise<string> {
     name: created.data.name,
     role: created.data.role,
     omk,
+    omk_history: '[]',
     key_version: created.data.keyVersion,
     cursor: 0,
     joined_at: new Date().toISOString(),

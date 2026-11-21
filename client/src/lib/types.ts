@@ -11,6 +11,8 @@ export interface OrgRow {
   name: string
   role: string
   omk: string
+  /** 历史 OMK（JSON 数组，旧→新），用于解开旧版本密文与历史审计 */
+  omk_history: string
   key_version: number
   cursor: number
   joined_at: string
@@ -77,6 +79,7 @@ export interface RemoteItem {
   rev: number
   type: 'note' | 'todo'
   deleted: boolean
+  scope?: ItemScope
   keyVersion: number
   wrappedKey: string
   nonce: string
@@ -95,12 +98,14 @@ export interface OrgDetail {
   role: string
   keyVersion: number
   createPolicy?: 'everyone' | 'admins'
+  rotationInProgress?: boolean
   members: Array<{
     accountId: string
     displayName: string | null
     role: string
     joinedAt: string
     deviceCount: number
+    encPublicKey?: string | null
   }>
 }
 
@@ -145,9 +150,14 @@ export interface AclInfo {
 
 export interface AuditEntry {
   id: string
+  /** 条目内序号（旧记录为 0） */
+  seq: number
+  prevHash: string
+  hash: string
   actorId: string
   deviceId: string
   createdAt: string
+  createdAtMs: number
   ciphertext: string
 }
 
@@ -163,4 +173,23 @@ export interface AuditChange {
 export interface AuditRecord {
   v: number
   changes: AuditChange[]
+}
+
+
+export interface ItemVersionSummary {
+  id: string
+  rev: number
+  type: 'note' | 'todo'
+  scope: ItemScope
+  deleted: boolean
+  size: number
+  actorId: string
+  createdAt: string
+}
+
+export interface ItemVersionDetail extends ItemVersionSummary {
+  keyVersion: number
+  wrappedKey: string
+  nonce: string
+  ciphertext: string
 }

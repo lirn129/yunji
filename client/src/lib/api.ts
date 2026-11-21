@@ -5,7 +5,26 @@ const TOKEN_KEY = 'knot.token'
 const REFRESH_KEY = 'knot.refresh'
 const DEVICE_KEY = 'knot.device'
 
-export const DEFAULT_SERVER = 'http://127.0.0.1:5099'
+export const DEFAULT_SERVER =
+  (import.meta.env.VITE_KNOT_DEFAULT_SERVER as string | undefined) ||
+  (import.meta.env.PROD ? 'http://211.159.162.130:8800' : 'http://127.0.0.1:5099')
+
+/** 允许用户省略协议，自动补 http://，并去掉尾部斜杠。 */
+export function normalizeServerUrl(input: string): string {
+  let value = input.trim()
+  if (!value) return DEFAULT_SERVER
+  if (!/^https?:\/\//i.test(value)) value = `http://${value}`
+  let parsed: URL
+  try {
+    parsed = new URL(value)
+  } catch {
+    throw new Error('服务端地址格式不正确')
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('只支持 http 或 https 地址')
+  }
+  return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '')
+}
 
 export class ApiError extends Error {
   status: number
@@ -147,10 +166,11 @@ export async function login(
   sign: (challengeId: string, nonce: string) => Promise<string>,
   publicKey: string,
   deviceName: string,
+  encPublicKey?: string,
 ): Promise<SessionResult> {
   const challenge = await request<{ challengeId: string; nonce: string }>('/v1/auth/challenge', {
     method: 'POST',
-    body: { accountId },
+    body: { accountId, encPublicKey },
     auth: false,
   })
   const signature = await sign(challenge.data.challengeId, challenge.data.nonce)
@@ -213,6 +233,27 @@ export const api = {
   keyring: () => request<Array<{ orgId: string; wrapped: string; updatedAt: string }>>('/v1/me/keyring'),
   putKeyring: (orgId: string, wrapped: string) =>
     request(`/v1/me/keyring/${orgId}`, { method: 'PUT', body: { wrapped } }),
+  rotationBegin: (orgId: string, keyVersion: number) =>
+    request<{ keyVersion: number; fromKeyVersion: number }>(`/v1/orgs/${orgId}/rotation/begin`, {
+      method: 'POST',
+      body: { keyVersion },
+    }),
+  rotationKeyring: (orgId: string, entries: Array<{ accountId: string; wrapped: string }>) =>
+    request<{ count: number; keyVersion: number }>(`/v1/orgs/${orgId}/rotation/keyring`, {
+      method: 'PUT',
+      body: { entries },
+    }),
+  rotationComplete: (orgId: string) =>
+    request<{ keyVersion: number }>(`/v1/orgs/${orgId}/rotation/complete`, { method: 'POST' }),
+  rotationCancel: (orgId: string) =>
+    request<{ keyVersion: number }>(`/v1/orgs/${orgId}/rotation/cancel`, { method: 'POST' }),
+  rotateIdentity: (body: {
+    newAccountId: string
+    newSignPublicKey: string
+    newEncPublicKey: string
+    proof: string
+  }) =>
+    request<{ accountId: string; rotatedAt: string }>('/v1/me/rotate-identity', { method: 'POST', body }),
   renameOrg: (orgId: string, name: string) =>
     request(`/v1/orgs/${orgId}`, { method: 'PATCH', body: { name } }),
   updateOrg: (orgId: string, body: { name?: string; createPolicy?: 'everyone' | 'admins' }) =>
@@ -234,6 +275,14 @@ export const api = {
     ),
   postAudit: (orgId: string, itemId: string, id: string, ciphertext: string) =>
     request(`/v1/orgs/${orgId}/items/${itemId}/audit`, { method: 'POST', body: { id, ciphertext } }),
+  listVersions: (orgId: string, itemId: string, take = 30) =>
+    request<import('./types').ItemVersionSummary[]>(
+      `/v1/orgs/${orgId}/items/${itemId}/versions?take=${take}`,
+    ),
+  getVersion: (orgId: string, itemId: string, versionId: string) =>
+    request<import('./types').ItemVersionDetail>(
+      `/v1/orgs/${orgId}/items/${itemId}/versions/${versionId}`,
+    ),
   deleteBlob: (orgId: string, blobId: string) =>
     request(`/v1/orgs/${orgId}/blobs/${blobId}`, { method: 'DELETE' }),
   setMemberRole: (orgId: string, accountId: string, role: string) =>

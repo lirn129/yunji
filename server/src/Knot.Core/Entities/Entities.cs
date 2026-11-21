@@ -5,6 +5,10 @@ public class Account
     /// <summary>account_id = Base58(Ed25519 public key)，44 字符。</summary>
     public string Id { get; set; } = string.Empty;
     public byte[] SignPk { get; set; } = [];
+    /// <summary>X25519 公钥，用于把轮换后的组织密钥密封给该账号。</summary>
+    public byte[]? EncPk { get; set; }
+    /// <summary>身份已轮换或停用的时间；停用后不能再登录。</summary>
+    public DateTime? DisabledAt { get; set; }
     public string? DisplayName { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime LastSeenAt { get; set; }
@@ -53,6 +57,9 @@ public class Organization
     public DateTime? DeletedAt { get; set; }
     /// <summary>谁能在组织内新建条目：everyone | admins</summary>
     public string CreatePolicy { get; set; } = "everyone";
+    /// <summary>密钥轮换进行中：期间只接受目标版本密钥的写入。</summary>
+    public bool RotationInProgress { get; set; }
+    public DateTime? RotationStartedAt { get; set; }
 
     public ICollection<OrgMember> Members { get; set; } = [];
 }
@@ -172,4 +179,28 @@ public class ItemAudit
     public string DeviceId { get; set; } = string.Empty;
     public DateTime CreatedAt { get; set; }
     public byte[] Ciphertext { get; set; } = [];
+    /// <summary>条目内单调序号（1 起），配合 prev_hash 形成不可静默删改的链。</summary>
+    public long Seq { get; set; }
+    public string PrevHash { get; set; } = string.Empty;
+    public string Hash { get; set; } = string.Empty;
+}
+
+/// <summary>条目的历史快照（密文原样保存），用于回滚。</summary>
+public class ItemVersion
+{
+    public string Id { get; set; } = string.Empty;
+    public string OrgId { get; set; } = string.Empty;
+    public string ItemId { get; set; } = string.Empty;
+    public long Rev { get; set; }
+    public string Type { get; set; } = "note";
+    public string Scope { get; set; } = "org";
+    public bool Deleted { get; set; }
+    public int KeyVersion { get; set; } = 1;
+    public byte[] WrappedKey { get; set; } = [];
+    public byte[] Nonce { get; set; } = [];
+    public byte[] Ciphertext { get; set; } = [];
+    public int Size { get; set; }
+    public string ActorId { get; set; } = string.Empty;
+    public string DeviceId { get; set; } = string.Empty;
+    public DateTime CreatedAt { get; set; }
 }

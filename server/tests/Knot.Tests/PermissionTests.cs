@@ -36,6 +36,25 @@ public class PermissionTests(ApiFactory factory) : IClassFixture<ApiFactory>
         return new Ctx(orgId, ownerHttp, owner, memberHttp, member);
     }
 
+    private static object LockedBody(string text = "locked-0123456789") => new
+    {
+        type = "note",
+        deleted = false,
+        keyVersion = 1,
+        wrappedKey = Convert.ToBase64String(BuildLockedWrap()),
+        nonce = Convert.ToBase64String(new byte[12]),
+        ciphertext = Convert.ToBase64String(Encoding.UTF8.GetBytes(text)),
+        scope = "org",
+    };
+
+    private static byte[] BuildLockedWrap()
+    {
+        var wrap = new byte[77];
+        wrap[0] = 0x02;
+        Random.Shared.NextBytes(wrap.AsSpan(1));
+        return wrap;
+    }
+
     private static object Body(string text = "content-0123456789") => new
     {
         type = "note",
@@ -191,6 +210,37 @@ public class PermissionTests(ApiFactory factory) : IClassFixture<ApiFactory>
         Assert.Single(rows);
         Assert.Equal(payload, rows[0].GetProperty("ciphertext").GetString());
         Assert.Equal(ctx.OwnerId.AccountId, rows[0].GetProperty("actorId").GetString());
+    }
+
+    [Fact]
+    public async Task PasswordLockedItem_IgnoresAclEditGrant()
+    {
+        var ctx = await SetupAsync();
+        var itemId = Guid.NewGuid().ToString();
+        var url = $"/v1/orgs/{ctx.OrgId}/items/{itemId}";
+
+        var created = await ctx.Owner.PutJsonAsync(url, LockedBody(), 0);
+        Assert.Equal(HttpStatusCode.OK, created.StatusCode);
+        using var doc = await created.ReadJsonAsync();
+        var rev = doc.RootElement.GetProperty("rev").GetInt64();
+
+        var acl = await ctx.Owner.PutAsJsonAsync($"{url}/acl", new
+        {
+            rules = new[]
+            {
+                new { principalType = "user", principalId = ctx.MemberId.AccountId, canEdit = true, canDelete = true, canAdd = true },
+            },
+        });
+        Assert.Equal(HttpStatusCode.OK, acl.StatusCode);
+
+        var edit = await ctx.Member.PutJsonAsync(url, LockedBody("hijack-0123456789"), rev);
+        Assert.Equal(HttpStatusCode.Forbidden, edit.StatusCode);
+
+        var delete = await ctx.Member.DeleteAsync(url, rev);
+        Assert.Equal(HttpStatusCode.Forbidden, delete.StatusCode);
+
+        var ownerEdit = await ctx.Owner.PutJsonAsync(url, LockedBody("owner-0123456789"), rev);
+        Assert.Equal(HttpStatusCode.OK, ownerEdit.StatusCode);
     }
 
     [Fact]

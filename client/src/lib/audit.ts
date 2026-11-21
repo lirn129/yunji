@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
-import { api } from './api'
+import { api, serverUrl } from './api'
 import { utf8ToB64, b64ToText } from './files'
+import { omkChain } from './orgkeys'
 import type { AuditChange, AuditRecord, ItemRow, NotePayload, OrgRow, TodoEntry, TodoPayload } from './types'
 
 function clip(text: string, limit = 160): string {
@@ -138,25 +139,76 @@ export interface DecryptedAudit {
   changes: AuditChange[]
 }
 
-export async function loadAuditHistory(org: OrgRow, itemId: string, scope: 'org' | 'private'): Promise<DecryptedAudit[]> {
+export interface AuditHistory {
+  entries: DecryptedAudit[]
+  /** 审计链校验结果 */
+  chainOk: boolean
+  chainNote: string
+}
+
+const headKey = (orgId: string, itemId: string) => `knot-audit-head:${serverUrl()}:${orgId}:${itemId}`
+
+/** 重算审计链，并与本机记住的链头比对，发现服务端删改历史。 */
+async function verifyChain(
+  org: OrgRow,
+  itemId: string,
+  rows: Array<{ id: string; seq: number; prevHash: string; hash: string; actorId: string; deviceId: string; createdAtMs: number; ciphertext: string }>,
+): Promise<{ ok: boolean; note: string }> {
+  const chained = rows.filter((r) => r.seq > 0).sort((a, b) => a.seq - b.seq)
+  if (chained.length === 0) return { ok: true, note: '旧记录未纳入审计链' }
+
+  let prevHash = ''
+  let lastSeq = 0
+  for (const [index, row] of chained.entries()) {
+    const canonical = `knot-audit-v1\n${org.org_id}\n${itemId}\n${row.seq}\n${row.prevHash}\n${row.id}\n${row.actorId}\n${row.deviceId}\n${row.createdAtMs}\n${row.ciphertext}`
+    const hash = await invoke<string>('sha256_hex', { text: canonical })
+    if (hash !== row.hash) return { ok: false, note: '审计记录内容与哈希不匹配，可能被改写' }
+    if (index === 0) {
+      if (row.seq < 1) return { ok: false, note: '审计序号异常' }
+    } else if (row.seq !== lastSeq + 1 || row.prevHash !== prevHash) {
+      return { ok: false, note: `审计链在 seq ${lastSeq} → ${row.seq} 处断开，可能有记录被删除` }
+    }
+    prevHash = row.hash
+    lastSeq = row.seq
+  }
+
+  const stored = localStorage.getItem(headKey(org.org_id, itemId))
+  if (stored) {
+    const [seqText, hash] = stored.split(':')
+    const seq = Number(seqText)
+    if (Number.isFinite(seq) && seq > 0) {
+      if (lastSeq < seq) return { ok: false, note: `本机记录的链头是 seq ${seq}，服务端只剩 ${lastSeq}，有记录被删除` }
+      const local = chained.find((r) => r.seq === seq)
+      if (local && local.hash !== hash) return { ok: false, note: `历史记录 seq ${seq} 的内容与本机记录不一致` }
+    }
+  }
+  localStorage.setItem(headKey(org.org_id, itemId), `${lastSeq}:${prevHash}`)
+  return { ok: true, note: '' }
+}
+
+export async function loadAuditHistory(org: OrgRow, itemId: string, scope: 'org' | 'private'): Promise<AuditHistory> {
   const res = await api.listAudit(org.org_id, itemId, 100)
   const out: DecryptedAudit[] = []
 
   for (const entry of res.data) {
     let text: string | null = null
     for (const candidate of [scope, scope === 'org' ? 'private' : 'org'] as const) {
-      try {
-        const json = await invoke<string>('open_audit', {
-          scope: candidate,
-          omk: org.omk,
-          itemId,
-          data: entry.ciphertext,
-        })
-        text = b64ToText(json)
-        break
-      } catch {
-        // 换另一种密钥
+      const keys = candidate === 'org' ? omkChain(org) : [org.omk]
+      for (const omk of keys) {
+        try {
+          const json = await invoke<string>('open_audit', {
+            scope: candidate,
+            omk,
+            itemId,
+            data: entry.ciphertext,
+          })
+          text = b64ToText(json)
+          break
+        } catch {
+          // 换另一种密钥（轮换前的审计需要旧 OMK）
+        }
       }
+      if (text) break
     }
     if (!text) continue
 
@@ -174,5 +226,6 @@ export async function loadAuditHistory(org: OrgRow, itemId: string, scope: 'org'
     }
   }
 
-  return out
+  const chain = await verifyChain(org, itemId, res.data)
+  return { entries: out, chainOk: chain.ok, chainNote: chain.note }
 }

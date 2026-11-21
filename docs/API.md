@@ -88,7 +88,42 @@
 - 管理员可创建邀请、移除普通成员；**只有创建者能移除管理员**
 
 ### DELETE /orgs/{orgId}/members/{accountId}   （owner/admin）
-→ `204`。注意：不轮换 OMK 时被移除者仍能解历史数据，响应头 `X-Recommend-Key-Rotation: true`
+→ `204`。被移除者的密钥环与成员关系同时删除；响应头 `X-Recommend-Key-Rotation: true` 提示创建者轮换密钥
+
+### POST /orgs/{orgId}/rotation/begin      （owner）
+`{ "keyVersion": 1 }` → `200 { keyVersion: 2, fromKeyVersion: 1, startedAt }`
+- 校验所有成员都已上传 `enc_pk`，否则 `409` 并列出缺失账号
+- 轮换期间：该组织的条目写入/删除只接受 `keyVersion = 目标版本`，其余返回 `409 rotation_in_progress`
+
+### PUT /orgs/{orgId}/rotation/keyring     （owner，轮换期间）
+```json
+{ "entries": [{ "accountId": "<base58>", "wrapped": "base64(selfbox)" }] }
+```
+→ `200 { count, keyVersion }`。只能给当前成员分发；信封内容是 OMK 历史数组。
+
+### POST /orgs/{orgId}/rotation/complete   （owner）
+→ `200 { keyVersion }`；若有成员未收到信封则 `409` 并列出账号。
+
+### POST /orgs/{orgId}/rotation/cancel     （owner）
+→ `200 { keyVersion }`，放弃本次轮换（仅在尚未重封内容前安全）。
+
+### POST /me/rotate-identity               （当前身份）
+```json
+{ "newAccountId": "<base58>", "newSignPublicKey": "base64(32B)",
+  "newEncPublicKey": "base64(32B)", "proof": "base64(Ed25519)" }
+```
+- `proof` 对 `"knot-identity-v1\n{old}\n{new}"` 签名，证明持有新身份
+- 迁移成员关系（含所有权）、条目级授权；删除旧密钥环、撤销旧刷新令牌与设备；旧账号停用
+- 旧身份之后的登录返回 `403`；旧 access token 虽未过期，但已无组织成员关系
+
+### 条目历史版本
+- `GET /orgs/{orgId}/items/{itemId}/versions?take=30` → 快照列表（rev / 时间 / 操作者）
+- `GET /orgs/{orgId}/items/{itemId}/versions/{versionId}` → 含密文，可用于恢复
+- 快照保留 90 天；恢复 = 把旧密文作为新版本写入（服务端同样归档与审计）
+
+### 审计链字段
+`GET /orgs/{orgId}/items/{itemId}/audit` 每条记录新增 `seq`、`prevHash`、`hash`、`createdAtMs`；
+旧记录 `seq=0`。客户端应重算 `hash` 并与本机链头比对。
 
 ## 3. 邀请
 

@@ -1,6 +1,7 @@
 using System.Text;
 using Knot.Api.Infrastructure;
 using Knot.Api.Services;
+using Knot.Core.Crypto;
 using Knot.Core.Entities;
 using Knot.Data;
 using Microsoft.EntityFrameworkCore;
@@ -19,6 +20,8 @@ public static class ItemPolicyEndpoints
         group.MapPut("/orgs/{orgId}/items/{itemId}/acl", PutAclAsync).RequireAuthorization();
         group.MapGet("/orgs/{orgId}/items/{itemId}/audit", ListAuditAsync).RequireAuthorization();
         group.MapPost("/orgs/{orgId}/items/{itemId}/audit", PostAuditAsync).RequireAuthorization();
+        group.MapGet("/orgs/{orgId}/items/{itemId}/versions", ListVersionsAsync).RequireAuthorization();
+        group.MapGet("/orgs/{orgId}/items/{itemId}/versions/{versionId}", GetVersionAsync).RequireAuthorization();
         return group;
     }
 
@@ -120,6 +123,57 @@ public static class ItemPolicyEndpoints
         });
     }
 
+    private static async Task<IResult> ListVersionsAsync(string orgId, string itemId, int? take, KnotDbContext db, HttpContext ctx, CancellationToken ct)
+    {
+        var me = await db.FindMembershipAsync(orgId, ctx.User.AccountId());
+        if (me is null) return ApiError.Forbidden("不是该组织成员");
+
+        var limit = Math.Clamp(take ?? 30, 1, 100);
+        var rows = await db.ItemVersions
+            .Where(v => v.OrgId == orgId && v.ItemId == itemId)
+            .OrderByDescending(v => v.Rev)
+            .Take(limit)
+            .ToListAsync(ct);
+
+        return Results.Json(rows.Select(v => new
+        {
+            id = v.Id,
+            rev = v.Rev,
+            type = v.Type,
+            scope = v.Scope,
+            deleted = v.Deleted,
+            size = v.Size,
+            actorId = v.ActorId,
+            createdAt = v.CreatedAt,
+        }));
+    }
+
+    private static async Task<IResult> GetVersionAsync(string orgId, string itemId, string versionId, KnotDbContext db, HttpContext ctx, CancellationToken ct)
+    {
+        var me = await db.FindMembershipAsync(orgId, ctx.User.AccountId());
+        if (me is null) return ApiError.Forbidden("不是该组织成员");
+
+        var version = await db.ItemVersions.FirstOrDefaultAsync(
+            v => v.Id == versionId && v.OrgId == orgId && v.ItemId == itemId, ct);
+        if (version is null) return ApiError.NotFound("版本不存在");
+
+        return Results.Json(new
+        {
+            id = version.Id,
+            rev = version.Rev,
+            type = version.Type,
+            scope = version.Scope,
+            deleted = version.Deleted,
+            keyVersion = version.KeyVersion,
+            wrappedKey = Convert.ToBase64String(version.WrappedKey),
+            nonce = Convert.ToBase64String(version.Nonce),
+            ciphertext = Convert.ToBase64String(version.Ciphertext),
+            size = version.Size,
+            actorId = version.ActorId,
+            createdAt = version.CreatedAt,
+        });
+    }
+
     private static async Task<IResult> ListAuditAsync(string orgId, string itemId, int? take, string? before, KnotDbContext db, HttpContext ctx, CancellationToken ct)
     {
         var me = await db.FindMembershipAsync(orgId, ctx.User.AccountId());
@@ -138,9 +192,13 @@ public static class ItemPolicyEndpoints
         return Results.Json(rows.Select(a => new
         {
             id = a.Id,
+            seq = a.Seq,
+            prevHash = a.PrevHash,
+            hash = a.Hash,
             actorId = a.ActorId,
             deviceId = a.DeviceId,
             createdAt = a.CreatedAt,
+            createdAtMs = new DateTimeOffset(DateTime.SpecifyKind(a.CreatedAt, DateTimeKind.Utc)).ToUnixTimeMilliseconds(),
             ciphertext = Convert.ToBase64String(a.Ciphertext),
         }));
     }
@@ -164,21 +222,49 @@ public static class ItemPolicyEndpoints
         if (!Guid.TryParse(id, out _)) return ApiError.BadRequest("id 必须是 UUID");
 
         var existing = await db.ItemAudits.FirstOrDefaultAsync(a => a.Id == id, ct);
-        if (existing is not null) return Results.Json(new { id = existing.Id, createdAt = existing.CreatedAt });
+        if (existing is not null)
+            return Results.Json(new { id = existing.Id, seq = existing.Seq, hash = existing.Hash, createdAt = existing.CreatedAt });
 
-        var row = new ItemAudit
+        var deviceId = ctx.User.DeviceId();
+        for (var attempt = 0; attempt < 3; attempt += 1)
         {
-            Id = id,
-            OrgId = orgId,
-            ItemId = itemId,
-            ActorId = accountId,
-            DeviceId = ctx.User.DeviceId(),
-            CreatedAt = DateTime.UtcNow,
-            Ciphertext = ciphertext,
-        };
-        db.ItemAudits.Add(row);
-        await db.SaveChangesAsync(ct);
+            var head = await db.ItemAudits
+                .Where(a => a.OrgId == orgId && a.ItemId == itemId)
+                .OrderByDescending(a => a.Seq)
+                .FirstOrDefaultAsync(ct);
 
-        return Results.Json(new { id = row.Id, createdAt = row.CreatedAt }, statusCode: 201);
+            var row = new ItemAudit
+            {
+                Id = id,
+                OrgId = orgId,
+                ItemId = itemId,
+                ActorId = accountId,
+                DeviceId = deviceId,
+                CreatedAt = DateTime.UtcNow,
+                Ciphertext = ciphertext,
+                Seq = (head?.Seq ?? 0) + 1,
+                PrevHash = head?.Hash ?? string.Empty,
+            };
+            row.Hash = AuditChain.Compute(orgId, itemId, row.Seq, row.PrevHash, row.Id, row.ActorId, row.DeviceId, row.CreatedAt, ciphertext);
+            db.ItemAudits.Add(row);
+
+            try
+            {
+                await db.SaveChangesAsync(ct);
+                return Results.Json(new { id = row.Id, seq = row.Seq, hash = row.Hash, createdAt = row.CreatedAt }, statusCode: 201);
+            }
+            catch (DbUpdateException)
+            {
+                // 并发写入：丢弃本次实体，重新读取链头再算一次
+                db.Entry(row).State = EntityState.Detached;
+                if (await db.ItemAudits.AnyAsync(a => a.Id == id, ct))
+                {
+                    var saved = await db.ItemAudits.FirstAsync(a => a.Id == id, ct);
+                    return Results.Json(new { id = saved.Id, seq = saved.Seq, hash = saved.Hash, createdAt = saved.CreatedAt });
+                }
+            }
+        }
+
+        return ApiError.Conflict("审计写入冲突，请重试");
     }
 }

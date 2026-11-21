@@ -54,6 +54,23 @@ fn identity_create(state: State<'_, AppState>) -> Result<crypto::IdentityInfo, S
     Ok(crypto::identity_info(&keys, identity))
 }
 
+/// 只生成、不落盘：用于「轮换身份」时先拿到新身份与新公钥。
+#[tauri::command]
+fn identity_generate() -> Result<crypto::IdentityInfo, String> {
+    let (keys, identity) = crypto::generate_identity()?;
+    Ok(crypto::identity_info(&keys, identity))
+}
+
+/// 用指定身份串的 Ed25519 私钥签名任意消息（轮换身份需要新身份签名证明）。
+#[tauri::command]
+fn sign_message(identity: String, message: String) -> Result<String, String> {
+    use ed25519_dalek::Signer;
+    let seed = crypto::decode_identity(&identity)?;
+    let keys = crypto::derive(seed)?;
+    let signing = ed25519_dalek::SigningKey::from_bytes(&keys.sign_seed);
+    Ok(crypto::b64_encode(&signing.sign(message.as_bytes()).to_bytes()))
+}
+
 #[tauri::command]
 fn identity_import(identity: String, state: State<'_, AppState>) -> Result<crypto::IdentityInfo, String> {
     let seed = crypto::decode_identity(&identity)?;
@@ -575,6 +592,40 @@ fn open_audit(scope: String, omk: String, item_id: String, data: String, state: 
     Ok(crypto::b64_encode(&plain))
 }
 
+/// 把明文密封给指定 X25519 公钥（用于分发轮换后的组织密钥）。
+#[tauri::command]
+fn seal_to_public(pk: String, plaintext: String, aad: String) -> Result<String, String> {
+    let raw_pk = crypto::b64_decode(&pk)?;
+    let raw = crypto::b64_decode(&plaintext)?;
+    let blob = crypto::seal_to(&raw_pk, &raw, aad.as_bytes())?;
+    Ok(crypto::b64_encode(&blob))
+}
+
+#[tauri::command]
+fn cursor_reset(org_id: String, state: State<'_, AppState>) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|_| "数据库锁损坏".to_string())?;
+    store::reset_cursor(&conn, &org_id).map_err(|e| e.to_string())
+}
+
+/// 审计链校验用：对规范化文本做 SHA-256，返回小写十六进制。
+#[tauri::command]
+fn sha256_hex(text: String) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(text.as_bytes());
+    hex_encode(&hasher.finalize())
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
 #[tauri::command]
 fn new_omk() -> String {
     crypto::random_key_b64()
@@ -675,6 +726,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             identity_create,
+            identity_generate,
+            sign_message,
             identity_import,
             identity_current,
             identity_logout,
@@ -699,6 +752,9 @@ pub fn run() {
             item_mark_synced,
             cursor_set,
             new_omk,
+            sha256_hex,
+            seal_to_public,
+            cursor_reset,
             seal_audit,
             open_audit,
             item_lock,

@@ -18,6 +18,7 @@ public class KnotDbContext(DbContextOptions<KnotDbContext> options) : DbContext(
     public DbSet<AccountKeyring> AccountKeyrings => Set<AccountKeyring>();
     public DbSet<ItemAclRule> ItemAcls => Set<ItemAclRule>();
     public DbSet<ItemAudit> ItemAudits => Set<ItemAudit>();
+    public DbSet<ItemVersion> ItemVersions => Set<ItemVersion>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -27,6 +28,8 @@ public class KnotDbContext(DbContextOptions<KnotDbContext> options) : DbContext(
             e.HasKey(x => x.Id);
             e.Property(x => x.Id).HasColumnName("id").HasMaxLength(64);
             e.Property(x => x.SignPk).HasColumnName("sign_pk").IsRequired();
+            e.Property(x => x.EncPk).HasColumnName("enc_pk");
+            e.Property(x => x.DisabledAt).HasColumnName("disabled_at");
             e.Property(x => x.DisplayName).HasColumnName("display_name").HasMaxLength(64);
             e.Property(x => x.CreatedAt).HasColumnName("created_at");
             e.Property(x => x.LastSeenAt).HasColumnName("last_seen_at");
@@ -84,6 +87,8 @@ public class KnotDbContext(DbContextOptions<KnotDbContext> options) : DbContext(
             e.Property(x => x.CreatedAt).HasColumnName("created_at");
             e.Property(x => x.DeletedAt).HasColumnName("deleted_at");
             e.Property(x => x.CreatePolicy).HasColumnName("create_policy").HasMaxLength(16).HasDefaultValue("everyone");
+            e.Property(x => x.RotationInProgress).HasColumnName("rotation_in_progress").HasDefaultValue(false);
+            e.Property(x => x.RotationStartedAt).HasColumnName("rotation_started_at");
         });
 
         b.Entity<OrgMember>(e =>
@@ -188,7 +193,33 @@ public class KnotDbContext(DbContextOptions<KnotDbContext> options) : DbContext(
             e.Property(x => x.DeviceId).HasColumnName("device_id").HasMaxLength(64);
             e.Property(x => x.CreatedAt).HasColumnName("created_at");
             e.Property(x => x.Ciphertext).HasColumnName("ciphertext").IsRequired();
+            e.Property(x => x.Seq).HasColumnName("seq").HasDefaultValue(0L);
+            e.Property(x => x.PrevHash).HasColumnName("prev_hash").HasMaxLength(64).HasDefaultValue(string.Empty);
+            e.Property(x => x.Hash).HasColumnName("hash").HasMaxLength(64).HasDefaultValue(string.Empty);
             e.HasIndex(x => new { x.OrgId, x.ItemId, x.CreatedAt });
+        });
+
+        b.Entity<ItemVersion>(e =>
+        {
+            e.ToTable("item_versions");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Id).HasColumnName("id").HasMaxLength(64);
+            e.Property(x => x.OrgId).HasColumnName("org_id").HasMaxLength(64);
+            e.Property(x => x.ItemId).HasColumnName("item_id").HasMaxLength(64);
+            e.Property(x => x.Rev).HasColumnName("rev");
+            e.Property(x => x.Type).HasColumnName("type").HasMaxLength(16);
+            e.Property(x => x.Scope).HasColumnName("scope").HasMaxLength(16);
+            e.Property(x => x.Deleted).HasColumnName("deleted");
+            e.Property(x => x.KeyVersion).HasColumnName("key_version");
+            e.Property(x => x.WrappedKey).HasColumnName("wrapped_key").IsRequired();
+            e.Property(x => x.Nonce).HasColumnName("nonce").IsRequired();
+            e.Property(x => x.Ciphertext).HasColumnName("ciphertext").IsRequired();
+            e.Property(x => x.Size).HasColumnName("size");
+            e.Property(x => x.ActorId).HasColumnName("actor_id").HasMaxLength(64);
+            e.Property(x => x.DeviceId).HasColumnName("device_id").HasMaxLength(64);
+            e.Property(x => x.CreatedAt).HasColumnName("created_at");
+            e.HasIndex(x => new { x.OrgId, x.ItemId, x.Rev });
+            e.HasIndex(x => x.CreatedAt);
         });
 
         b.Entity<AccountKeyring>(e =>

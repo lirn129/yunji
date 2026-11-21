@@ -33,6 +33,7 @@ public static class ItemEndpoints
         rev = i.Rev,
         type = i.Type,
         deleted = i.Deleted,
+        scope = i.Scope,
         keyVersion = i.KeyVersion,
         wrappedKey = Convert.ToBase64String(i.WrappedKey),
         nonce = Convert.ToBase64String(i.Nonce),
@@ -97,6 +98,23 @@ public static class ItemEndpoints
         var me = await db.FindMembershipAsync(orgId, accountId);
         if (me is null) return new(ApiError.Forbidden("不是该组织成员"), null, false, 0);
 
+        var org = await db.RequireOrgAsync(orgId);
+        if (org is null) return new(ApiError.NotFound("组织不存在"), null, false, 0);
+        var keyVersion = req.KeyVersion ?? 1;
+        if (org.RotationInProgress)
+        {
+            // 轮换期间只接受目标版本：成员必须等新密钥下发后再写，避免旧密钥内容残留
+            if (keyVersion != org.KeyVersion + 1)
+                return new(ApiError.Create(409, "rotation_in_progress", "组织正在轮换密钥，请稍后重试",
+                    new { keyVersion = org.KeyVersion }), null, false, 0);
+        }
+        else if (keyVersion != org.KeyVersion)
+        {
+            // 轮换完成后，旧版本密钥的写入一律拒绝，强制客户端重新取回密钥
+            return new(ApiError.Create(409, "key_version_outdated", "组织密钥已更新，请重新同步后再保存",
+                new { keyVersion = org.KeyVersion }), null, false, 0);
+        }
+
         if (!Guid.TryParse(itemId, out _)) return new(ApiError.BadRequest("itemId 必须是 UUID"), null, false, 0);
 
         var invalid = ValidateBody(req.Type, req.WrappedKey, req.Nonce, req.Ciphertext,
@@ -115,8 +133,6 @@ public static class ItemEndpoints
 
         if (existing is null)
         {
-            var org = await db.RequireOrgAsync(orgId);
-            if (org is null) return new(ApiError.NotFound("组织不存在"), null, false, 0);
             if (!Services.ItemPermissions.CanCreate(org, me.Role))
                 return new(ApiError.Forbidden("该组织仅管理员可新建内容"), null, false, 0);
         }
@@ -147,6 +163,7 @@ public static class ItemEndpoints
         existing.DeviceId = ctx.User.DeviceId();
         existing.UpdatedBy = accountId;
         existing.UpdatedAt = now;
+        ArchiveVersion(db, existing);
 
         try
         {
@@ -163,6 +180,29 @@ public static class ItemEndpoints
 
         hub.Publish(new ChangeEvent(orgId, rev.Value, itemId, req.Deleted, existing.DeviceId));
         return new(Results.Json(new { itemId, rev = rev.Value, updatedAt = now }, options: Json), existing, true, rev.Value);
+    }
+
+    /// <summary>每次写入都留一份密文快照，供历史回滚。</summary>
+    private static void ArchiveVersion(KnotDbContext db, Item item)
+    {
+        db.ItemVersions.Add(new ItemVersion
+        {
+            Id = Guid.NewGuid().ToString("N"),
+            OrgId = item.OrgId,
+            ItemId = item.ItemId,
+            Rev = item.Rev,
+            Type = item.Type,
+            Scope = item.Scope,
+            Deleted = item.Deleted,
+            KeyVersion = item.KeyVersion,
+            WrappedKey = item.WrappedKey,
+            Nonce = item.Nonce,
+            Ciphertext = item.Ciphertext,
+            Size = item.Size,
+            ActorId = item.UpdatedBy,
+            DeviceId = item.DeviceId,
+            CreatedAt = item.UpdatedAt,
+        });
     }
 
     private static async Task<IResult> ChangesAsync(string orgId, long? cursor, int? limit, KnotDbContext db, HttpContext ctx, CancellationToken ct)
@@ -239,6 +279,12 @@ public static class ItemEndpoints
         var ifMatch = ParseIfMatch(ctx.Request.Headers.IfMatch.ToString(), out var ok);
         if (!ok) return ApiError.BadRequest("缺少或非法的 If-Match 头");
 
+        var org = await db.RequireOrgAsync(orgId);
+        if (org is null) return ApiError.NotFound("组织不存在");
+        if (org.RotationInProgress)
+            return ApiError.Create(409, "rotation_in_progress", "组织正在轮换密钥，请稍后重试",
+                new { keyVersion = org.KeyVersion });
+
         var existing = await db.Items.FirstOrDefaultAsync(i => i.OrgId == orgId && i.ItemId == itemId, ct);
         if (existing is null) return ApiError.NotFound("条目不存在");
         if (!await Services.ItemPermissions.CanAsync(db, orgId, itemId, ctx.User.AccountId(), me.Role, Services.ItemPermissions.Delete))
@@ -255,6 +301,7 @@ public static class ItemEndpoints
         existing.DeviceId = ctx.User.DeviceId();
         existing.UpdatedBy = ctx.User.AccountId();
         existing.UpdatedAt = DateTime.UtcNow;
+        ArchiveVersion(db, existing);
         try
         {
             await db.SaveChangesAsync(ct);

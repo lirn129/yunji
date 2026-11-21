@@ -20,6 +20,7 @@ import {
   Search,
   Settings,
   Settings2,
+  ShieldAlert,
   Trash2,
   UserPlus,
   Users,
@@ -80,6 +81,9 @@ const showShortcuts = ref(false)
 const showIdentityQr = ref(false)
 const showServerSwitch = ref(false)
 const pendingServer = ref('')
+const confirmRotateIdentity = ref(false)
+const newIdentityText = ref('')
+const showNewIdentity = ref(false)
 const showOnboarding = ref(false)
 const selectMode = ref(false)
 const selectedIds = ref<string[]>([])
@@ -654,12 +658,55 @@ async function saveRename() {
   }
 }
 
+const confirmRotate = ref(false)
+
 async function removeMember(accountId: string) {
   modalError.value = ''
   try {
     await session.removeMember(accountId)
     await loadMembers()
-    flash('已移除成员')
+    flash(session.keyRotationHint ? '已移除成员，建议随即轮换组织密钥' : '已移除成员')
+  } catch (error) {
+    modalError.value = errorMessage(error)
+  }
+}
+
+async function rotateIdentity() {
+  if (!confirmRotateIdentity.value) {
+    confirmRotateIdentity.value = true
+    return
+  }
+  busy.value = true
+  modalError.value = ''
+  try {
+    newIdentityText.value = await session.rotateIdentity()
+    confirmRotateIdentity.value = false
+    showSettings.value = false
+    showNewIdentity.value = true
+    try {
+      const res = await api.me()
+      devices.value = res.data.devices as typeof devices.value
+    } catch {
+      // 新会话刚建立，设备列表下次打开设置时再刷新
+    }
+  } catch (error) {
+    modalError.value = errorMessage(error)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function rotateKey() {
+  if (!confirmRotate.value) {
+    confirmRotate.value = true
+    return
+  }
+  modalError.value = ''
+  try {
+    await session.rotateOrgKey()
+    confirmRotate.value = false
+    flash(session.status || '组织密钥已轮换')
+    await loadMembers()
   } catch (error) {
     modalError.value = errorMessage(error)
   }
@@ -1258,6 +1305,25 @@ async function logout() {
       <p v-if="invites.length === 0" class="empty-hint">还没有邀请记录</p>
     </ul>
 
+    <div v-if="isOwner && tab === 'members'" class="rotate-block">
+      <div class="rotate-head">
+        <span class="rotate-title"><ShieldAlert :size="14" /> 组织密钥轮换</span>
+        <span v-if="session.keyRotationHint" class="rotate-badge">建议执行</span>
+      </div>
+      <p class="rotate-tip">
+        移除成员后轮换一次：全部内容与附件会用新密钥重新加密，被移除的成员将无法读取此后写入的内容。
+        轮换期间其他成员暂停保存，通常几秒到几分钟。
+      </p>
+      <p v-if="session.rotating" class="rotate-stage">{{ session.rotationStage || '轮换中…' }}</p>
+      <div v-else class="rotate-actions">
+        <button class="submit secondary" @click="rotateKey">
+          {{ confirmRotate ? '确认轮换（不可中断）' : '轮换组织密钥' }}
+        </button>
+        <button v-if="confirmRotate" class="ghost" @click="confirmRotate = false">取消</button>
+      </div>
+      <p class="rotate-tip">如果上一次轮换中断，再次点击会接着完成。</p>
+    </div>
+
     <p v-if="modalError" class="error">{{ modalError }}</p>
   </Modal>
 
@@ -1408,6 +1474,20 @@ async function logout() {
           复制账号 ID
         </button>
       </div>
+
+      <div class="rotate-identity">
+        <p class="tip">
+          身份串泄露时用「轮换身份」：生成新身份并把组织成员关系、所有权与权限迁移过去，旧身份立即停用；
+          随后各组织密钥也会重新分发。完成后必须保存新的身份串。
+        </p>
+        <p v-if="session.rotating" class="rotate-stage">{{ session.rotationStage || '轮换中…' }}</p>
+        <div v-else class="rotate-actions">
+          <button class="submit secondary" :disabled="busy" @click="rotateIdentity">
+            {{ confirmRotateIdentity ? '确认轮换身份（不可撤销）' : '轮换身份…' }}
+          </button>
+          <button v-if="confirmRotateIdentity" class="ghost" @click="confirmRotateIdentity = false">取消</button>
+        </div>
+      </div>
     </div>
 
     <div class="settings-section">
@@ -1467,6 +1547,17 @@ async function logout() {
     :account-id="session.identity.account_id"
     @close="showIdentityQr = false"
   />
+
+  <Modal v-if="showNewIdentity" title="请保存新的身份串" @close="showNewIdentity = false">
+    <p class="tip">
+      旧身份已被停用，下面这串是唯一可用凭据。请离线保存（密码管理器或纸质备份），丢失后无法恢复。
+    </p>
+    <textarea class="field textarea mono" rows="3" readonly :value="newIdentityText" />
+    <div class="row-2">
+      <button class="submit secondary" @click="copy(newIdentityText, '新身份串已复制')">复制新身份串</button>
+      <button class="submit" @click="showNewIdentity = false">我已保存</button>
+    </div>
+  </Modal>
 
   <Modal v-if="showServerSwitch" title="切换服务器" size="sm" @close="showServerSwitch = false">
     <p class="tip">
@@ -3058,6 +3149,78 @@ h2 {
   border: 1px solid #f3d6b4;
   color: #8a4b17;
   font-size: 12px;
+}
+
+.rotate-identity {
+  margin-top: 12px;
+  padding: 11px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-inset);
+}
+
+.rotate-identity .tip {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.7;
+}
+
+.rotate-block {
+  margin-top: 14px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--bg-inset);
+}
+
+.rotate-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rotate-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.rotate-badge {
+  font-size: 10.5px;
+  color: #8a4b17;
+  background: #fff4e5;
+  border: 1px solid #f3d6b4;
+  border-radius: 999px;
+  padding: 0 7px;
+}
+
+.rotate-tip {
+  margin: 7px 0 0;
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--text-faint);
+}
+
+.rotate-stage {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--accent);
+}
+
+.rotate-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 9px;
+}
+
+.rotate-actions .ghost {
+  font-size: 12px;
+  color: var(--text-soft);
+  white-space: nowrap;
+  padding: 0 10px;
 }
 
 .settings-section {

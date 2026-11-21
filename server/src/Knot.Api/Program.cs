@@ -108,6 +108,7 @@ app.MapGet("/healthz", async (KnotDbContext db) =>
 var v1 = app.MapGroup("/v1");
 v1.MapAuthEndpoints();
 v1.MapOrgEndpoints();
+v1.MapOrgRotationEndpoints();
 v1.MapItemEndpoints();
 v1.MapItemPolicyEndpoints();
 v1.MapBlobEndpoints();

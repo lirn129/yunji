@@ -4,6 +4,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import {
   api,
   clearTokens,
+  downloadBlob,
   errorMessage,
   getAccessToken,
   login,
@@ -11,6 +12,7 @@ import {
   serverUrl,
   setReauthHandler,
   setServerUrl,
+  uploadBlob,
 } from '../lib/api'
 import {
   clearReminderLog,
@@ -26,9 +28,20 @@ import {
   readArchiveFile,
   restoreArchive,
 } from '../lib/export'
+import { b64ToText, utf8ToB64 } from '../lib/files'
+import { nextOmkHistory, omkChain } from '../lib/orgkeys'
 import { nextOccurrence, normalizeRepeat, toLocalInput } from '../lib/repeat'
 import { syncOrg } from '../lib/sync'
-import type { IdentityInfo, ItemRow, NotePayload, OrgRow, TodoPayload, TodoView } from '../lib/types'
+import type {
+  IdentityInfo,
+  ItemRow,
+  NotePayload,
+  OrgRow,
+  Payload,
+  RemoteItem,
+  TodoPayload,
+  TodoView,
+} from '../lib/types'
 
 const DEVICE_NAME = `Knot · ${platform()}`
 
@@ -39,6 +52,62 @@ let pollTimer: number | undefined
 let reminderTimer: number | undefined
 let undoTimer: number | undefined
 let lastTodoRefresh = 0
+
+/** 解开密钥环信封：新格式是 OMK 历史数组，旧格式是单个 OMK 字符串。 */
+async function keyringChain(orgId: string, wrapped: string): Promise<string[]> {
+  const plain = b64ToText(await invoke<string>('open_from_self', { blob: wrapped, aad: orgId }))
+  try {
+    const parsed = JSON.parse(plain) as unknown
+    if (Array.isArray(parsed)) {
+      return parsed.filter((v): v is string => typeof v === 'string' && v.length > 0)
+    }
+  } catch {
+    // 旧格式：明文就是 OMK
+  }
+  const single = plain.trim()
+  return single ? [single] : []
+}
+
+const rotationKeyStore = (orgId: string) => `knot-rotation:${orgId}`
+
+function isLockedWrap(wrappedKey: string): boolean {
+  try {
+    const raw = atob(wrappedKey)
+    return raw.length === 77 && raw.charCodeAt(0) === 2
+  } catch {
+    return false
+  }
+}
+
+/** 轮换时把笔记附件用新 OMK 重新封装，返回是否改动了附件。 */
+async function resealAttachments(
+  org: OrgRow,
+  note: NotePayload,
+  oldChain: string[],
+  newOmk: string,
+): Promise<number> {
+  let count = 0
+  for (const attachment of note.attachments ?? []) {
+    const sealed = await downloadBlob(org.org_id, attachment.id)
+    let plain: string | null = null
+    for (const omk of oldChain) {
+      try {
+        plain = await invoke<string>('open_blob', { omk, blobId: attachment.id, data: sealed })
+        break
+      } catch {
+        // 换下一把旧密钥
+      }
+    }
+    if (plain === null) throw new Error(`附件「${attachment.name}」无法解密`)
+
+    const newId = crypto.randomUUID()
+    const resealed = await invoke<string>('seal_blob', { omk: newOmk, blobId: newId, data: plain })
+    await uploadBlob(org.org_id, newId, resealed)
+    attachment.id = newId
+    count += 1
+  }
+  return count
+}
 
 function emptyNote(): NotePayload {
   return { title: '', body: '', tags: [], attachments: [], pinned: false }
@@ -64,6 +133,9 @@ export const useSession = defineStore('session', {
     ready: false,
     identity: null as IdentityInfo | null,
     server: serverUrl(),
+    rotating: false,
+    rotationStage: '',
+    keyRotationHint: false,
     displayName: '',
     orgs: [] as OrgRow[],
     currentOrgId: '',
@@ -137,6 +209,7 @@ export const useSession = defineStore('session', {
               (challengeId, nonce) => invoke<string>('sign_auth', { challengeId, nonce }),
               this.identity.sign_public_key,
               DEVICE_NAME,
+              this.identity.enc_public_key,
             )
             return true
           } catch {
@@ -163,6 +236,7 @@ export const useSession = defineStore('session', {
           (challengeId, nonce) => invoke<string>('sign_auth', { challengeId, nonce }),
           this.identity.sign_public_key,
           DEVICE_NAME,
+          this.identity.enc_public_key,
         )
       } catch (error) {
         // 服务端不可达时保持离线可用
@@ -199,32 +273,91 @@ export const useSession = defineStore('session', {
         return
       }
 
-      const localIds = new Set(this.orgs.map((o) => o.org_id))
-      for (const org of remote) {
-        if (localIds.has(org.id)) continue
-        const entry = keyring.find((k) => k.orgId === org.id)
-        if (!entry) {
-          this.status = `组织「${org.name}」缺少密钥，请用邀请串重新加入`
-          continue
-        }
-        try {
-          const omk = await invoke<string>('open_from_self', { blob: entry.wrapped, aad: org.id })
-          await invoke('org_save', {
-            org: {
-              org_id: org.id,
-              server: this.server,
-              name: org.name,
-              role: org.role,
-              omk,
-              key_version: org.keyVersion,
-              cursor: 0,
-              joined_at: new Date().toISOString(),
-            } satisfies OrgRow,
-          })
-        } catch {
-          this.status = `组织「${org.name}」的密钥无法解开（密钥已轮换？）`
+      // 服务端已不含的组织（被删除、或本身份本就不属于它）不再保留本地副本
+      const remoteIds = new Set(remote.map((o) => o.id))
+      const stale = this.orgs.filter((o) => o.server === this.server && !remoteIds.has(o.org_id))
+      for (const org of stale) {
+        await invoke('org_remove', { orgId: org.org_id })
+        if (this.currentOrgId === org.org_id) {
+          this.currentOrgId = ''
+          this.items = []
+          this.selectedItemId = ''
         }
       }
+      if (stale.length > 0) {
+        this.orgs = await invoke<OrgRow[]>('org_list', { server: this.server })
+      }
+
+      for (const remoteOrg of remote) {
+        const local = this.orgs.find((o) => o.org_id === remoteOrg.id && o.server === this.server)
+        // 已是最新密钥版本：不用动
+        if (local && local.key_version >= remoteOrg.keyVersion) continue
+
+        const entry = keyring.find((k) => k.orgId === remoteOrg.id)
+        if (!entry) {
+          this.status = local
+            ? `组织「${remoteOrg.name}」的密钥已轮换，但本机没有新密钥，请让创建者重新分发`
+            : `组织「${remoteOrg.name}」缺少密钥，请用邀请串重新加入`
+          continue
+        }
+
+        try {
+          const chain = await keyringChain(remoteOrg.id, entry.wrapped)
+          if (chain.length === 0) throw new Error('empty keyring')
+          const omk = chain[chain.length - 1]
+          const history = chain.slice(0, -1)
+          await invoke('org_save', {
+            org: {
+              org_id: remoteOrg.id,
+              server: this.server,
+              name: remoteOrg.name,
+              role: remoteOrg.role,
+              omk,
+              omk_history: JSON.stringify(history),
+              key_version: remoteOrg.keyVersion,
+              cursor: local ? local.cursor : 0,
+              joined_at: local?.joined_at ?? new Date().toISOString(),
+            } satisfies OrgRow,
+          })
+          if (local) {
+            // 新密钥下的内容全部重新拉取一次
+            await invoke('cursor_reset', { orgId: remoteOrg.id })
+            this.status = `已接收组织「${remoteOrg.name}」的新密钥`
+          }
+        } catch {
+          this.status = `组织「${remoteOrg.name}」的密钥无法解开（密钥已轮换？）`
+        }
+      }
+    },
+
+    /** 轮换后由服务端版本号触发：取回本账号的新密钥并重同步。 */
+    async refreshOrgKey(): Promise<boolean> {
+      const org = this.currentOrg
+      if (!org) return false
+      const remote = await api.listOrgs()
+      const meta = remote.data.find((o) => o.id === org.org_id)
+      if (!meta || meta.keyVersion <= org.key_version) return false
+
+      const ring = await api.keyring()
+      const entry = ring.data.find((k) => k.orgId === org.org_id)
+      if (!entry) throw new Error('组织密钥已轮换，但本机没有新密钥，请让创建者重新分发')
+
+      const chain = await keyringChain(org.org_id, entry.wrapped)
+      if (chain.length === 0) throw new Error('组织密钥已轮换，但信封为空')
+
+      const omk = chain[chain.length - 1]
+      await invoke('org_save', {
+        org: {
+          ...org,
+          omk,
+          omk_history: JSON.stringify(chain.slice(0, -1)),
+          key_version: meta.keyVersion,
+        } satisfies OrgRow,
+      })
+      await invoke('cursor_reset', { orgId: org.org_id })
+      this.orgs = await invoke<OrgRow[]>('org_list', { server: this.server })
+      this.status = `已更新组织「${org.name}」的密钥`
+      return true
     },
 
     /** 把 OMK 用自己身份公钥封装后托管到服务端，供新设备恢复。 */
@@ -273,6 +406,52 @@ export const useSession = defineStore('session', {
       await this.enter()
     },
 
+    /**
+     * 身份轮换（身份串泄露应急）：换一对新密钥，把成员关系、所有权与授权迁移到新账号，
+     * 旧身份立即停用；随后对新身份重新轮换各组织密钥，让旧身份再也解不开以后的内容。
+     * 返回新身份串，用户必须重新保存。
+     */
+    async rotateIdentity(): Promise<string> {
+      if (!this.identity) throw new Error('还没有身份')
+      const previous = this.identity
+
+      const next = await invoke<IdentityInfo>('identity_generate')
+      const message = `knot-identity-v1\n${previous.account_id}\n${next.account_id}`
+      const proof = await invoke<string>('sign_message', { identity: next.identity, message })
+      await api.rotateIdentity({
+        newAccountId: next.account_id,
+        newSignPublicKey: next.sign_public_key,
+        newEncPublicKey: next.enc_public_key,
+        proof,
+      })
+
+      await this.stopRealtime()
+      window.clearInterval(reminderTimer)
+      reminderTimer = undefined
+      clearTokens()
+
+      this.identity = await invoke<IdentityInfo>('identity_import', { identity: next.identity })
+      await this.enter()
+
+      const failures: string[] = []
+      for (const org of [...this.orgs]) {
+        if (org.role !== 'owner') continue
+        try {
+          this.currentOrgId = org.org_id
+          await this.rotateOrgKey()
+        } catch (error) {
+          failures.push(`${org.name}：${errorMessage(error)}`)
+        }
+      }
+
+      this.orgs = await invoke<OrgRow[]>('org_list', { server: this.server })
+      if (this.orgs.length > 0) await this.selectOrg(this.currentOrgId || this.orgs[0].org_id)
+      this.status = failures.length
+        ? `身份已轮换，但部分组织密钥未能更新：${failures.join('；')}`
+        : '身份已轮换，旧身份已停用'
+      return next.identity
+    },
+
     async logout() {
       setReauthHandler(null)
       await this.stopRealtime()
@@ -293,6 +472,7 @@ export const useSession = defineStore('session', {
         name: created.data.name,
         role: created.data.role,
         omk,
+        omk_history: '[]',
         key_version: created.data.keyVersion,
         cursor: 0,
         joined_at: new Date().toISOString(),
@@ -322,6 +502,7 @@ export const useSession = defineStore('session', {
         name: joined.data.name,
         role: joined.data.role,
         omk: invite.omk,
+        omk_history: '[]',
         key_version: invite.key_version,
         cursor: 0,
         joined_at: new Date().toISOString(),
@@ -386,6 +567,199 @@ export const useSession = defineStore('session', {
       const org = this.currentOrg
       if (!org) return
       await api.removeMember(org.org_id, accountId)
+      if (org.role === 'owner') this.keyRotationHint = true
+    },
+
+    /**
+     * 轮换组织密钥：被移除的成员将无法解开之后写入的内容。
+     * 流程：换新 OMK → 重封全部条目/附件 → 把新密钥分发给当前成员 → 提升版本号。
+     * 中途失败可重试（新密钥暂存在本机，组织保持在轮换状态）。
+     */
+    async rotateOrgKey(): Promise<void> {
+      const org = this.currentOrg
+      if (!org) throw new Error('请先选择组织')
+      if (org.role !== 'owner') throw new Error('只有创建者可以轮换组织密钥')
+      if (this.rotating) return
+
+      this.rotating = true
+      this.rotationStage = ''
+      this.error = ''
+      let begun = false
+      try {
+        const detail = (await api.orgDetail(org.org_id)).data
+        let target: number
+        let newOmk: string
+
+        if (detail.rotationInProgress) {
+          const pending = localStorage.getItem(rotationKeyStore(org.org_id))
+          if (!pending) throw new Error('上一次轮换尚未完成，但本机没有新密钥，请在发起轮换的设备上继续')
+          newOmk = pending
+          target = detail.keyVersion + 1
+          begun = true
+        } else {
+          const started = (await api.rotationBegin(org.org_id, detail.keyVersion)).data
+          target = started.keyVersion
+          newOmk = await invoke<string>('new_omk')
+          localStorage.setItem(rotationKeyStore(org.org_id), newOmk)
+          begun = true
+        }
+
+        const oldChain = omkChain(org)
+
+        this.rotationStage = '读取最新内容…'
+        const items: RemoteItem[] = []
+        let cursor = 0
+        for (let page = 0; page < 500; page += 1) {
+          const res = await api.changes(org.org_id, cursor)
+          items.push(...res.data.items)
+          if (!res.data.hasMore) break
+          cursor = res.data.nextCursor
+        }
+
+        const work = items.filter(
+          (i) => !i.deleted && i.scope === 'org' && i.keyVersion < target && !isLockedWrap(i.wrappedKey),
+        )
+
+        // 预检：全部能解开才动手，避免轮换中途留下不可读内容
+        this.rotationStage = '校验旧内容…'
+        const opened = new Map<string, string>()
+        let unreadable = 0
+        for (const item of work) {
+          let text: string | null = null
+          for (const omk of oldChain) {
+            try {
+              text = await invoke<string>('open_item', {
+                scope: 'org',
+                omk,
+                itemId: item.itemId,
+                itemType: item.type,
+                wrappedKey: item.wrappedKey,
+                nonce: item.nonce,
+                ciphertext: item.ciphertext,
+              })
+              break
+            } catch {
+              // 换下一把旧密钥
+            }
+          }
+          if (text === null) unreadable += 1
+          else opened.set(item.itemId, text)
+        }
+
+        if (unreadable > 0) {
+          await api.rotationCancel(org.org_id)
+          localStorage.removeItem(rotationKeyStore(org.org_id))
+          throw new Error(`有 ${unreadable} 条内容无法用现有密钥解开，已取消轮换（组织密钥未改变）`)
+        }
+
+        let resealedItems = 0
+        let resealedFiles = 0
+        for (const item of work) {
+          this.rotationStage = `重新加密 ${resealedItems + 1}/${work.length}`
+          const payload = JSON.parse(opened.get(item.itemId)!) as Payload
+          if (item.type === 'note') {
+            resealedFiles += await resealAttachments(org, payload as NotePayload, oldChain, newOmk)
+          }
+
+          const sealed = await invoke<{ wrapped_key: string; nonce: string; ciphertext: string }>('seal_item', {
+            scope: 'org',
+            omk: newOmk,
+            itemId: item.itemId,
+            itemType: item.type,
+            payload: JSON.stringify(payload),
+          })
+
+          try {
+            await api.putItem(
+              org.org_id,
+              item.itemId,
+              item.rev,
+              {
+                type: item.type,
+                deleted: false,
+                keyVersion: target,
+                scope: 'org',
+                wrappedKey: sealed.wrapped_key,
+                nonce: sealed.nonce,
+                ciphertext: sealed.ciphertext,
+              },
+              crypto.randomUUID(),
+            )
+          } catch {
+            // 版本被别处更新：取最新的一次再写
+            const fresh = await api.getItem(org.org_id, item.itemId)
+            await api.putItem(
+              org.org_id,
+              item.itemId,
+              fresh.data.rev,
+              {
+                type: item.type,
+                deleted: false,
+                keyVersion: target,
+                scope: 'org',
+                wrappedKey: sealed.wrapped_key,
+                nonce: sealed.nonce,
+                ciphertext: sealed.ciphertext,
+              },
+              crypto.randomUUID(),
+            )
+          }
+          resealedItems += 1
+        }
+
+        this.rotationStage = '分发新密钥…'
+        const history = nextOmkHistory(org)
+        const envelope = utf8ToB64(JSON.stringify([...history, newOmk]))
+        const entries: Array<{ accountId: string; wrapped: string }> = []
+        for (const member of detail.members) {
+          if (!member.encPublicKey) {
+            throw new Error(
+              `${member.displayName || member.accountId.slice(0, 8)} 尚未上传加密公钥，请让对方用最新客户端登录一次`,
+            )
+          }
+          const wrapped = await invoke<string>('seal_to_public', {
+            pk: member.encPublicKey,
+            plaintext: envelope,
+            aad: org.org_id,
+          })
+          entries.push({ accountId: member.accountId, wrapped })
+        }
+        await api.rotationKeyring(org.org_id, entries)
+
+        this.rotationStage = '完成轮换…'
+        const complete = (await api.rotationComplete(org.org_id)).data
+
+        await invoke('org_save', {
+          org: {
+            ...org,
+            omk: newOmk,
+            omk_history: JSON.stringify(history),
+            key_version: complete.keyVersion,
+            cursor: 0,
+          } satisfies OrgRow,
+        })
+        await invoke('cursor_reset', { orgId: org.org_id })
+        localStorage.removeItem(rotationKeyStore(org.org_id))
+        this.keyRotationHint = false
+        this.orgs = await invoke<OrgRow[]>('org_list', { server: this.server })
+        await this.reloadItems()
+        this.status = `已轮换到密钥 v${complete.keyVersion}：重封 ${resealedItems} 条内容${
+          resealedFiles ? `、${resealedFiles} 个附件` : ''
+        }`
+        await this.sync()
+      } catch (error) {
+        if (begun && !localStorage.getItem(rotationKeyStore(org.org_id))) {
+          // 已取消或已完成，保持原状
+        } else if (begun) {
+          this.error = `${errorMessage(error)}（可重新点击「轮换密钥」继续）`
+        } else {
+          this.error = errorMessage(error)
+        }
+        throw error
+      } finally {
+        this.rotating = false
+        this.rotationStage = ''
+      }
     },
 
     async setMemberRole(accountId: string, role: string) {
@@ -798,6 +1172,66 @@ export const useSession = defineStore('session', {
       this.unlockNonce += 1
     },
 
+    /** 把历史版本写回为最新版本（服务端会再生成一条新版本与审计）。 */
+    async restoreVersion(itemId: string, versionId: string) {
+      const org = this.currentOrg
+      if (!org) throw new Error('请先选择组织')
+      const item = this.items.find((i) => i.item_id === itemId)
+      if (!item) throw new Error('条目不存在')
+
+      const version = await api.getVersion(org.org_id, itemId, versionId)
+      const v = version.data
+
+      // 旧版本可能用轮换前的密钥加密：先解开，再用当前密钥重新封装
+      let payloadText: string | null = null
+      for (const omk of v.scope === 'org' ? omkChain(org) : [org.omk]) {
+        try {
+          payloadText = await invoke<string>('open_item', {
+            scope: v.scope,
+            omk,
+            itemId,
+            itemType: v.type,
+            wrappedKey: v.wrappedKey,
+            nonce: v.nonce,
+            ciphertext: v.ciphertext,
+          })
+          break
+        } catch {
+          // 换下一把旧密钥
+        }
+      }
+      if (payloadText === null) throw new Error('无法解密该历史版本（缺少当时的密钥）')
+
+      const sealed = await invoke<{ wrapped_key: string; nonce: string; ciphertext: string }>('seal_item', {
+        scope: v.scope,
+        omk: org.omk,
+        itemId,
+        itemType: v.type,
+        payload: payloadText,
+      })
+
+      await api.putItem(
+        org.org_id,
+        itemId,
+        item.rev,
+        {
+          type: v.type,
+          deleted: false,
+          keyVersion: org.key_version,
+          scope: v.scope,
+          wrappedKey: sealed.wrapped_key,
+          nonce: sealed.nonce,
+          ciphertext: sealed.ciphertext,
+        },
+        crypto.randomUUID(),
+      )
+
+      await this.sync()
+      await this.reloadItems()
+      this.unlockNonce += 1
+      this.status = `已恢复到 rev ${v.rev}`
+    },
+
     /** 批量修改 payload 字段（置顶 / 锁定等）。 */
     async patchItems(ids: string[], patch: (payload: Record<string, unknown>) => void) {
       const now = new Date().toISOString()
@@ -886,10 +1320,17 @@ export const useSession = defineStore('session', {
       this.syncing = true
       this.error = ''
       try {
-        const result = await syncOrg(org)
+        try {
+          await this.refreshOrgKey()
+        } catch (keyError) {
+          this.error = errorMessage(keyError)
+        }
+        const active = this.currentOrg ?? org
+        const result = await syncOrg(active)
         this.orgs = await invoke<OrgRow[]>('org_list', { server: this.server })
         await this.reloadItems()
         void this.loadAllTodos()
+        this.error = ''
         this.lastSyncAt = new Date().toLocaleTimeString()
         const parts = [`上行 ${result.pushed}`, `下行 ${result.pulled}`]
         if (result.conflicts) parts.push(`冲突 ${result.conflicts}`)

@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { ApiError, api, deviceId } from './api'
 import { recordAudit } from './audit'
+import { omkChain } from './orgkeys'
 import type { ItemRow, OrgRow, RemoteItem } from './types'
 
 export interface SyncResult {
@@ -35,22 +36,25 @@ interface Opened {
   scope: 'org' | 'private'
 }
 
-/** 依次用组织密钥、个人密钥尝试解密；都失败说明无权查看。 */
+/** 依次用组织密钥（含历史版本）、个人密钥尝试解密；都失败说明无权查看。 */
 async function openRemote(org: OrgRow, remote: RemoteItem): Promise<Opened | null> {
   for (const scope of ['org', 'private'] as const) {
-    try {
-      const payload = await invoke<string>('open_item', {
-        scope,
-        omk: org.omk,
-        itemId: remote.itemId,
-        itemType: remote.type,
-        wrappedKey: remote.wrappedKey,
-        nonce: remote.nonce,
-        ciphertext: remote.ciphertext,
-      })
-      return { payload, scope }
-    } catch {
-      // 换下一种密钥
+    const keys = scope === 'org' ? omkChain(org) : [org.omk]
+    for (const omk of keys) {
+      try {
+        const payload = await invoke<string>('open_item', {
+          scope,
+          omk,
+          itemId: remote.itemId,
+          itemType: remote.type,
+          wrappedKey: remote.wrappedKey,
+          nonce: remote.nonce,
+          ciphertext: remote.ciphertext,
+        })
+        return { payload, scope }
+      } catch {
+        // 换下一种密钥
+      }
     }
   }
   return null
@@ -224,7 +228,11 @@ export async function syncOrg(org: OrgRow): Promise<SyncResult> {
         pushed += 1
       }
     } catch (error) {
-      if (error instanceof ApiError && error.status === 409) {
+      if (error instanceof ApiError && error.code === 'rotation_in_progress') {
+        throw new Error('组织正在轮换密钥，请稍后重试')
+      } else if (error instanceof ApiError && error.code === 'key_version_outdated') {
+        throw new Error('组织密钥已更新，请重新同步')
+      } else if (error instanceof ApiError && error.status === 409) {
         conflicts += 1
         await resolveConflict(org, item)
       } else if (error instanceof ApiError && error.status === 403) {

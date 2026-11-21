@@ -35,9 +35,10 @@ public sealed class CleanupService(IServiceScopeFactory scopeFactory, ILogger<Cl
         var tokens = await db.RefreshTokens.Where(t => t.ExpiresAt < now.AddDays(-1)).ExecuteDeleteAsync(ct);
         var tombstones = await db.Items.Where(i => i.Deleted && i.UpdatedAt < now.AddDays(-30)).ExecuteDeleteAsync(ct);
         var invites = await db.OrgInvites.Where(i => i.ExpiresAt < now.AddDays(-30)).ExecuteDeleteAsync(ct);
+        var versions = await db.ItemVersions.Where(v => v.CreatedAt < now.AddDays(-90)).ExecuteDeleteAsync(ct);
 
         if (challenges + idem + tokens + tombstones + invites > 0)
-            logger.LogInformation("清理完成：challenges={C} idem={I} tokens={T} tombstones={S} invites={V}",
-                challenges, idem, tokens, tombstones, invites);
+            logger.LogInformation("清理完成：challenges={C} idem={I} tokens={T} tombstones={S} invites={V} versions={R}",
+                challenges, idem, tokens, tombstones, invites, versions);
     }
 }
