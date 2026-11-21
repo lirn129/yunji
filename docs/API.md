@@ -253,7 +253,7 @@ data: {"orgId":"...","rev":46,"itemId":"...","deleted":false,"deviceId":"..."}
 MVP 用 SSE（比 SignalR 依赖少，移动端省电）；断线重连后走 `/changes?cursor=` 补齐。
 
 ### GET /healthz
-→ `{ "status": "ok", "db": "postgres", "version": "0.1.0" }`
+→ `{ "status": "ok", "db": "postgres", "version": "0.2.0" }`
 
 ## 9. 限流与配额（默认值，可配置）
 
