@@ -1,6 +1,6 @@
 [package]
 name = "knot"
-version = "0.1.0"
+version = "0.2.0"
 description = "Knot 结记 — 跨端加密记事与待办"
 authors = ["lirn"]
 license = "MIT"

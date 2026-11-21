@@ -4,12 +4,12 @@
 
 | 平台 | 产物 | 大小 | 说明 |
 |---|---|---|---|
-| macOS（通用） | `client/src-tauri/target/universal-apple-darwin/release/bundle/dmg/Knot_0.1.0_universal.dmg` | 15 MB | arm64 + x86_64，ad-hoc 签名 |
-| macOS（本机 arm64） | `.../target/release/bundle/dmg/Knot_0.1.0_aarch64.dmg` | 8.1 MB | 仅 Apple Silicon |
-| Android（release） | `client/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk` | 19 MB | 已用自建 keystore 签名 |
-| Android（debug） | `.../apk/universal/debug/app-universal-debug.apk` | 182 MB | 含调试符号，仅测试 |
+| macOS（通用） | `build/release/Knot_0.2.0_universal.dmg` | 15.6 MB | arm64 + x86_64，ad-hoc 签名 |
+| Windows x64 | `build/release/Knot_0.2.0_x64-setup.exe` | 8.8 MB | cargo-xwin 交叉编译 + NSIS（含 WebView2 引导） |
+| Debian/Ubuntu amd64 | `build/release/Knot_0.2.0_amd64.deb` | 9.4 MB | 在 Ubuntu 22.04 上原生构建 |
+| Android arm64 | `build/release/Knot_0.2.0_arm64.apk` | 26 MB | 已用自建 keystore 签名（versionCode 2000） |
 
-> Windows / Linux 需在对应系统或 CI 上构建，见下文。
+> Windows 安装包由 `makensis` 在 macOS 上交叉打包；Linux 包在 Ubuntu 22.04 上构建。
 
 ## macOS
 
@@ -27,11 +27,30 @@ npm run tauri build -- --target universal-apple-darwin --bundles app,dmg
 - 正式分发需要 Apple Developer ID：
   ```bash
   codesign --deep --force --options runtime --sign "Developer ID Application: <名字> (<TEAMID>)" Knot.app
-  xcrun notarytool submit Knot_0.1.0_universal.dmg --apple-id ... --team-id ... --password ... --wait
-  xcrun stapler staple Knot_0.1.0_universal.dmg
+  xcrun notarytool submit Knot_0.2.0_universal.dmg --apple-id ... --team-id ... --password ... --wait
+  xcrun stapler staple Knot_0.2.0_universal.dmg
   ```
 
 ## Windows
+
+### 交叉打包（macOS 上产出 NSIS）
+
+```bash
+# 需要 LLVM（clang-cl / lld-link / llvm-lib）、cargo-xwin、makensis
+export PATH="$HOME/.local/opt/llvm/bin:$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
+ln -sf "$HOME/.local/opt/llvm/bin/llvm-ar" "$HOME/.local/bin/llvm-lib"
+
+cd client
+npm run tauri build -- --target x86_64-pc-windows-msvc --runner cargo-xwin --bundles nsis
+```
+
+注意：
+- 构建出的 `knot.exe` 带 `com.apple.provenance` 扩展属性，直接交给 `makensis` 会 `std::bad_alloc`；
+  先 `cp` 到临时目录或 `xattr -c`。
+- Tauri 自带图标是 PNG 压缩帧的 ICO，部分自建 NSIS 会崩溃；用 32bpp BMP 帧的 ICO 更稳。
+- 已提交的 `scripts/build-windows.ps1` 仍适用于 Windows 原生打包。
+
+### Windows 实机（可选）
 
 在 Windows 实机（需 Rust MSVC + VS Build Tools + WebView2 + Node 20+）：
 
