@@ -30,12 +30,18 @@ public static class ActivityEndpoints
         if (DateTime.TryParse(before, out var beforeAt))
             query = query.Where(a => a.CreatedAt < beforeAt);
 
-        var rows = await query
+        var audits = await query
             .OrderByDescending(a => a.CreatedAt)
             .Take(limit)
             .ToListAsync(ct);
 
-        var items = rows.Select(a => new
+        var comments = await db.ItemComments
+            .Where(c => ids.Contains(c.OrgId) && c.DeletedAt == null)
+            .OrderByDescending(c => c.CreatedAt)
+            .Take(limit)
+            .ToListAsync(ct);
+
+        var items = audits.Select(a => new
         {
             kind = "audit",
             orgId = a.OrgId,
@@ -47,7 +53,21 @@ public static class ActivityEndpoints
             createdAt = a.CreatedAt,
             createdAtMs = new DateTimeOffset(DateTime.SpecifyKind(a.CreatedAt, DateTimeKind.Utc)).ToUnixTimeMilliseconds(),
             ciphertext = Convert.ToBase64String(a.Ciphertext),
-        });
+        }).Concat(comments.Select(c => new
+        {
+            kind = "comment",
+            orgId = c.OrgId,
+            orgName = names.GetValueOrDefault(c.OrgId, "组织"),
+            itemId = c.ItemId,
+            id = c.Id,
+            actorId = c.AuthorId,
+            deviceId = c.DeviceId,
+            createdAt = c.CreatedAt,
+            createdAtMs = new DateTimeOffset(DateTime.SpecifyKind(c.CreatedAt, DateTimeKind.Utc)).ToUnixTimeMilliseconds(),
+            ciphertext = Convert.ToBase64String(c.Ciphertext),
+        }))
+            .OrderByDescending(x => x.createdAt)
+            .Take(limit);
 
         return Results.Json(items);
     }

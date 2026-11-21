@@ -10,7 +10,8 @@ import { formatMetaTime, loadItemMeta } from '../lib/meta'
 import { useEditLock } from '../lib/editLock'
 import ItemPermissions from './ItemPermissions.vue'
 import ItemHistory from './ItemHistory.vue'
-import { EyeOff, GitMerge, Globe, History, KeyRound, Lock, Pin, ShieldCheck, Trash2, Unlock } from 'lucide-vue-next'
+import CommentPanel from './CommentPanel.vue'
+import { EyeOff, GitMerge, Globe, History, KeyRound, Lock, MessageSquare, Pin, ShieldCheck, Trash2, Unlock } from 'lucide-vue-next'
 import PasswordMenu from './PasswordMenu.vue'
 import LockConfirm from './LockConfirm.vue'
 import ConflictDialog from './ConflictDialog.vue'
@@ -49,6 +50,7 @@ const zoom = ref<{ attachment: Attachment; url: string } | null>(null)
 const showAcl = ref(false)
 const metaLine = ref('')
 const showHistory = ref(false)
+const showComments = ref(false)
 const showLock = ref(false)
 const showConflict = ref(false)
 let timer: number | undefined
@@ -295,6 +297,9 @@ onBeforeUnmount(() => {
         <button class="icon-btn" title="权限" @click="showAcl = true">
           <ShieldCheck :size="15" />
         </button>
+        <button class="icon-btn" title="讨论" @click="showComments = true">
+          <MessageSquare :size="15" />
+        </button>
         <button class="icon-btn" title="修改历史" @click="showHistory = true">
           <History :size="15" />
         </button>
@@ -392,6 +397,7 @@ onBeforeUnmount(() => {
     </div>
 
     <ItemPermissions v-if="showAcl" :item="item" @close="showAcl = false" />
+    <CommentPanel v-if="showComments" :item="item" @close="showComments = false" />
     <ItemHistory v-if="showHistory" :item="item" @close="showHistory = false" />
     <LockConfirm v-if="lockConfirming" @confirm="confirmUnlock" @cancel="cancelUnlock" />
     <ConflictDialog

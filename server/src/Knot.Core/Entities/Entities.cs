@@ -204,3 +204,17 @@ public class ItemVersion
     public string DeviceId { get; set; } = string.Empty;
     public DateTime CreatedAt { get; set; }
 }
+
+
+/// <summary>条目评论：正文由客户端用组织密钥加密，服务端只存密文与作者。</summary>
+public class ItemComment
+{
+    public string Id { get; set; } = string.Empty;
+    public string OrgId { get; set; } = string.Empty;
+    public string ItemId { get; set; } = string.Empty;
+    public string AuthorId { get; set; } = string.Empty;
+    public string DeviceId { get; set; } = string.Empty;
+    public DateTime CreatedAt { get; set; }
+    public DateTime? DeletedAt { get; set; }
+    public byte[] Ciphertext { get; set; } = [];
+}

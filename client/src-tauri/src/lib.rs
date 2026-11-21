@@ -627,6 +627,21 @@ fn hex_encode(bytes: &[u8]) -> String {
 }
 
 #[tauri::command]
+fn seal_comment(scope: String, omk: String, item_id: String, data: String, state: State<'_, AppState>) -> Result<String, String> {
+    let root = item_root_key(&state, &scope, &omk)?;
+    let plain = crypto::b64_decode(&data)?;
+    Ok(crypto::b64_encode(&crypto::seal_comment(&root, &item_id, &plain)?))
+}
+
+#[tauri::command]
+fn open_comment(scope: String, omk: String, item_id: String, data: String, state: State<'_, AppState>) -> Result<String, String> {
+    let root = item_root_key(&state, &scope, &omk)?;
+    let sealed = crypto::b64_decode(&data)?;
+    let plain = crypto::open_comment(&root, &item_id, &sealed)?;
+    Ok(crypto::b64_encode(&plain))
+}
+
+#[tauri::command]
 fn new_omk() -> String {
     crypto::random_key_b64()
 }
@@ -757,6 +772,8 @@ pub fn run() {
             cursor_reset,
             seal_audit,
             open_audit,
+            seal_comment,
+            open_comment,
             item_lock,
             item_unlock,
             item_change_password,

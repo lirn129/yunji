@@ -110,6 +110,7 @@ v1.MapAuthEndpoints();
 v1.MapOrgEndpoints();
 v1.MapOrgRotationEndpoints();
 v1.MapActivityEndpoints();
+v1.MapCommentEndpoints();
 v1.MapItemEndpoints();
 v1.MapItemPolicyEndpoints();
 v1.MapBlobEndpoints();

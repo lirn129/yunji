@@ -608,6 +608,19 @@ pub fn seal_audit(root_b64: &str, item_id: &str, text: &[u8]) -> Result<Vec<u8>,
     aes_encrypt(&key, text, item_id.as_bytes())
 }
 
+/// 评论：用 OMK/personal 派生的独立子密钥，AAD 绑定 item_id。
+pub fn seal_comment(root_b64: &str, item_id: &str, text: &[u8]) -> Result<Vec<u8>, String> {
+    let root = b64_decode(root_b64)?;
+    let key = hkdf32(&root, "knot/comment/v1")?;
+    aes_encrypt(&key, text, item_id.as_bytes())
+}
+
+pub fn open_comment(root_b64: &str, item_id: &str, data: &[u8]) -> Result<Vec<u8>, String> {
+    let root = b64_decode(root_b64)?;
+    let key = hkdf32(&root, "knot/comment/v1")?;
+    aes_decrypt(&key, data, item_id.as_bytes())
+}
+
 pub fn open_audit(root_b64: &str, item_id: &str, data: &[u8]) -> Result<Vec<u8>, String> {
     let root = b64_decode(root_b64)?;
     let key = hkdf32(&root, "knot/audit/v1")?;

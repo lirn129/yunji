@@ -206,3 +206,12 @@ export interface ActivityItem {
   createdAtMs: number
   ciphertext: string
 }
+
+export interface CommentRow {
+  id: string
+  authorId: string
+  deviceId: string
+  createdAt: string
+  deleted: boolean
+  ciphertext: string | null
+}

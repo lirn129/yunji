@@ -279,6 +279,17 @@ export const api = {
     ),
   postAudit: (orgId: string, itemId: string, id: string, ciphertext: string) =>
     request(`/v1/orgs/${orgId}/items/${itemId}/audit`, { method: 'POST', body: { id, ciphertext } }),
+  listComments: (orgId: string, itemId: string, take = 100) =>
+    request<import('./types').CommentRow[]>(
+      `/v1/orgs/${orgId}/items/${itemId}/comments?take=${take}`,
+    ),
+  postComment: (orgId: string, itemId: string, id: string, ciphertext: string) =>
+    request<import('./types').CommentRow>(`/v1/orgs/${orgId}/items/${itemId}/comments`, {
+      method: 'POST',
+      body: { id, ciphertext },
+    }),
+  deleteComment: (orgId: string, itemId: string, commentId: string) =>
+    request(`/v1/orgs/${orgId}/items/${itemId}/comments/${commentId}`, { method: 'DELETE' }),
   listVersions: (orgId: string, itemId: string, take = 30) =>
     request<import('./types').ItemVersionSummary[]>(
       `/v1/orgs/${orgId}/items/${itemId}/versions?take=${take}`,

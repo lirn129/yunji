@@ -19,6 +19,7 @@ public class KnotDbContext(DbContextOptions<KnotDbContext> options) : DbContext(
     public DbSet<ItemAclRule> ItemAcls => Set<ItemAclRule>();
     public DbSet<ItemAudit> ItemAudits => Set<ItemAudit>();
     public DbSet<ItemVersion> ItemVersions => Set<ItemVersion>();
+    public DbSet<ItemComment> ItemComments => Set<ItemComment>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -220,6 +221,21 @@ public class KnotDbContext(DbContextOptions<KnotDbContext> options) : DbContext(
             e.Property(x => x.CreatedAt).HasColumnName("created_at");
             e.HasIndex(x => new { x.OrgId, x.ItemId, x.Rev });
             e.HasIndex(x => x.CreatedAt);
+        });
+
+        b.Entity<ItemComment>(e =>
+        {
+            e.ToTable("item_comments");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Id).HasColumnName("id").HasMaxLength(64);
+            e.Property(x => x.OrgId).HasColumnName("org_id").HasMaxLength(64);
+            e.Property(x => x.ItemId).HasColumnName("item_id").HasMaxLength(64);
+            e.Property(x => x.AuthorId).HasColumnName("author_id").HasMaxLength(64);
+            e.Property(x => x.DeviceId).HasColumnName("device_id").HasMaxLength(64);
+            e.Property(x => x.CreatedAt).HasColumnName("created_at");
+            e.Property(x => x.DeletedAt).HasColumnName("deleted_at");
+            e.Property(x => x.Ciphertext).HasColumnName("ciphertext").IsRequired();
+            e.HasIndex(x => new { x.OrgId, x.ItemId, x.CreatedAt });
         });
 
         b.Entity<AccountKeyring>(e =>

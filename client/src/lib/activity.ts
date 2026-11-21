@@ -90,7 +90,8 @@ export async function loadActivity(orgs: OrgRow[], meName: string, take = 50): P
       const keys = candidate === 'org' ? omkChain(org) : [org.omk]
       for (const omk of keys) {
         try {
-          const json = await invoke<string>('open_audit', {
+          const command = row.kind === 'comment' ? 'open_comment' : 'open_audit'
+          const json = await invoke<string>(command, {
             scope: candidate,
             omk,
             itemId: row.itemId,
@@ -108,12 +109,17 @@ export async function loadActivity(orgs: OrgRow[], meName: string, take = 50): P
     let changes: AuditChange[] = []
     let summary = '更新了一条记录（本机无法解密）'
     if (text) {
-      try {
-        const record = JSON.parse(text) as AuditRecord
-        changes = record.changes ?? []
-        summary = summarize(changes)
-      } catch {
-        summary = '更新了一条记录'
+      if (row.kind === 'comment') {
+        summary = text.replace(/\s+/g, ' ').trim().slice(0, 80) || '评论'
+        changes = []
+      } else {
+        try {
+          const record = JSON.parse(text) as AuditRecord
+          changes = record.changes ?? []
+          summary = summarize(changes)
+        } catch {
+          summary = '更新了一条记录'
+        }
       }
     }
 

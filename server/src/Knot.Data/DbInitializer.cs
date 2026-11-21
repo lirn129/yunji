@@ -60,6 +60,19 @@ public static class DbInitializer
             """,
             "CREATE INDEX IF NOT EXISTS ix_item_versions_org_item_rev ON item_versions(org_id, item_id, rev)",
             "CREATE INDEX IF NOT EXISTS ix_item_versions_created_at ON item_versions(created_at)",
+            """
+            CREATE TABLE IF NOT EXISTS item_comments(
+                id          TEXT PRIMARY KEY,
+                org_id      TEXT NOT NULL,
+                item_id     TEXT NOT NULL,
+                author_id   TEXT NOT NULL,
+                device_id   TEXT NOT NULL,
+                created_at  TEXT NOT NULL,
+                deleted_at  TEXT,
+                ciphertext  BLOB NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS ix_item_comments_org_item_created ON item_comments(org_id, item_id, created_at)",
         ];
 
         foreach (var sql in statements)
