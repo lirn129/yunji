@@ -24,6 +24,7 @@ public static class AuthEndpoints
         group.MapPost("/auth/refresh", RefreshAsync).RequireRateLimiting("auth");
         group.MapPost("/auth/logout", LogoutAsync).RequireAuthorization();
         group.MapGet("/me", MeAsync).RequireAuthorization();
+        group.MapDelete("/me", DeleteMeAsync).RequireAuthorization();
         group.MapPatch("/me", RenameAsync).RequireAuthorization();
         group.MapDelete("/me/devices/{deviceId}", RevokeDeviceAsync).RequireAuthorization();
         group.MapGet("/me/keyring", GetKeyringAsync).RequireAuthorization();
@@ -114,6 +115,73 @@ public static class AuthEndpoints
         await tx.CommitAsync(ct);
 
         return Results.Json(new { accountId = replacement.Id, rotatedAt = now });
+    }
+
+    /// <summary>
+    /// 注销账号并删除数据：仍有其他成员的组织必须先转让或删除；
+    /// 只有自己的组织会被整体清除（条目、附件、审计、版本、评论、邀请）。
+    /// </summary>
+    private static async Task<IResult> DeleteMeAsync(KnotDbContext db, KnotOptions options, HttpContext ctx, CancellationToken ct)
+    {
+        var accountId = ctx.User.AccountId();
+        var account = await db.Accounts.FirstOrDefaultAsync(a => a.Id == accountId, ct);
+        if (account is null) return Results.NoContent();
+
+        var owned = await db.Orgs.Where(o => o.OwnerId == accountId && o.DeletedAt == null).ToListAsync(ct);
+        var blocked = new List<string>();
+        foreach (var org in owned)
+        {
+            var others = await db.OrgMembers.CountAsync(
+                m => m.OrgId == org.Id && m.RemovedAt == null && m.AccountId != accountId, ct);
+            if (others > 0) blocked.Add(org.Name);
+        }
+        if (blocked.Count > 0)
+            return ApiError.Conflict("你仍是这些组织的创建者，请先转让所有权或删除组织", new { orgs = blocked });
+
+        var now = DateTime.UtcNow;
+
+        foreach (var org in owned)
+        {
+            var blobIds = await db.Blobs.Where(b => b.OrgId == org.Id).Select(b => b.BlobId).ToListAsync(ct);
+            await db.Items.Where(i => i.OrgId == org.Id).ExecuteDeleteAsync(ct);
+            await db.ItemAudits.Where(a => a.OrgId == org.Id).ExecuteDeleteAsync(ct);
+            await db.ItemVersions.Where(v => v.OrgId == org.Id).ExecuteDeleteAsync(ct);
+            await db.ItemComments.Where(c => c.OrgId == org.Id).ExecuteDeleteAsync(ct);
+            await db.ItemAcls.Where(r => r.OrgId == org.Id).ExecuteDeleteAsync(ct);
+            await db.OrgInvites.Where(i => i.OrgId == org.Id).ExecuteDeleteAsync(ct);
+            await db.AccountKeyrings.Where(k => k.OrgId == org.Id).ExecuteDeleteAsync(ct);
+            await db.Blobs.Where(b => b.OrgId == org.Id).ExecuteDeleteAsync(ct);
+            await db.OrgMembers.Where(m => m.OrgId == org.Id).ExecuteDeleteAsync(ct);
+            await db.Orgs.Where(o => o.Id == org.Id).ExecuteDeleteAsync(ct);
+
+            var dir = Path.Combine(options.BlobRoot, org.Id.Replace("-", string.Empty));
+            try { if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true); }
+            catch (IOException) { /* 文件删除失败不影响账号注销 */ }
+        }
+
+        // 其它组织：退出并清掉密钥环与针对个人的授权
+        await db.OrgMembers.Where(m => m.AccountId == accountId).ExecuteDeleteAsync(ct);
+        await db.AccountKeyrings.Where(k => k.AccountId == accountId).ExecuteDeleteAsync(ct);
+        await db.ItemAcls
+            .Where(r => r.PrincipalType == PrincipalTypes.User && r.PrincipalId == accountId)
+            .ExecuteDeleteAsync(ct);
+
+        // 自己写的评论保留占位，但清空密文
+        var comments = await db.ItemComments
+            .Where(c => c.AuthorId == accountId && c.DeletedAt == null)
+            .ToListAsync(ct);
+        foreach (var comment in comments)
+        {
+            comment.DeletedAt = now;
+            comment.Ciphertext = [];
+        }
+
+        await db.RefreshTokens.Where(t => t.AccountId == accountId).ExecuteDeleteAsync(ct);
+        await db.Devices.Where(d => d.AccountId == accountId).ExecuteDeleteAsync(ct);
+        await db.Accounts.Where(a => a.Id == accountId).ExecuteDeleteAsync(ct);
+        await db.SaveChangesAsync(ct);
+
+        return Results.NoContent();
     }
 
     private static async Task<IResult> GetKeyringAsync(KnotDbContext db, HttpContext ctx, CancellationToken ct)

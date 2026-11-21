@@ -104,6 +104,12 @@ const showNewIdentity = ref(false)
 const showFeed = ref(false)
 const feedUnread = ref(0)
 const closeToTray = ref(true)
+const profiles = ref<Array<{ account_id: string; active: boolean }>>([])
+const activeAccount = ref('')
+const showAddAccount = ref(false)
+const addIdentityInput = ref('')
+const showDeleteAccount = ref(false)
+const deleteConfirm = ref('')
 const isDesktop = platform() !== 'android' && platform() !== 'ios'
 const showOnboarding = ref(false)
 const selectMode = ref(false)
@@ -709,6 +715,85 @@ async function removeMember(accountId: string) {
   }
 }
 
+async function loadProfiles() {
+  try {
+    const res = await invoke<{ active: string; profiles: Array<{ account_id: string; active: boolean }> }>(
+      'identity_profiles',
+    )
+    profiles.value = res.profiles
+    activeAccount.value = res.active
+  } catch {
+    profiles.value = []
+  }
+}
+
+async function switchAccount(accountId: string) {
+  if (accountId === activeAccount.value) return
+  busy.value = true
+  try {
+    await invoke('account_activate', { accountId })
+    window.location.reload()
+  } catch (error) {
+    modalError.value = errorMessage(error)
+    busy.value = false
+  }
+}
+
+async function forgetAccount(accountId: string) {
+  modalError.value = ''
+  try {
+    await invoke('account_forget', { accountId })
+    await loadProfiles()
+    flash('已从本机移除该账号（本地缓存已删除，可用身份串重新登录）')
+  } catch (error) {
+    modalError.value = errorMessage(error)
+  }
+}
+
+async function addNewAccount() {
+  busy.value = true
+  modalError.value = ''
+  try {
+    const info = await invoke<{ identity: string }>('identity_generate')
+    await invoke('identity_import', { identity: info.identity })
+    window.location.reload()
+  } catch (error) {
+    modalError.value = errorMessage(error)
+    busy.value = false
+  }
+}
+
+async function importAccount() {
+  const text = addIdentityInput.value.trim()
+  if (!text) return
+  busy.value = true
+  modalError.value = ''
+  try {
+    await invoke('identity_import', { identity: text })
+    window.location.reload()
+  } catch (error) {
+    modalError.value = errorMessage(error)
+    busy.value = false
+  }
+}
+
+async function deleteAccount() {
+  if (deleteConfirm.value !== '注销') {
+    modalError.value = '请输入「注销」以确认'
+    return
+  }
+  busy.value = true
+  modalError.value = ''
+  try {
+    await api.deleteAccount()
+    await invoke('local_wipe')
+    window.location.reload()
+  } catch (error) {
+    modalError.value = errorMessage(error)
+    busy.value = false
+  }
+}
+
 async function rotateIdentity() {
   if (!confirmRotateIdentity.value) {
     confirmRotateIdentity.value = true
@@ -799,6 +884,7 @@ async function openSettings() {
   showSettings.value = true
   modalError.value = ''
   devices.value = []
+  await loadProfiles()
   nicknameInput.value = session.displayName
   try {
     const res = await api.me()
@@ -1554,6 +1640,29 @@ async function logout() {
 
     <div class="settings-section">
       <div class="section-head">
+        <span class="section-title">账号</span>
+        <span class="section-note">本机可保存多个身份</span>
+      </div>
+      <ul class="members account-list">
+        <li v-for="profile in profiles" :key="profile.account_id">
+          <span class="avatar small">{{ profile.account_id.slice(0, 1).toUpperCase() }}</span>
+          <span class="member-main">
+            <span>
+              {{ profile.account_id.slice(0, 8) }}…{{ profile.account_id.slice(-4) }}
+              <span v-if="profile.active" class="self-tag">（当前）</span>
+            </span>
+          </span>
+          <button v-if="!profile.active" class="mini" :disabled="busy" @click="switchAccount(profile.account_id)">
+            切换
+          </button>
+          <button v-else class="mini danger" @click="forgetAccount(profile.account_id)">移除…</button>
+        </li>
+      </ul>
+      <button class="submit secondary" @click="showAddAccount = true">添加账号</button>
+    </div>
+
+    <div class="settings-section">
+      <div class="section-head">
         <span class="section-title">身份与备份</span>
         <span class="section-note">唯一凭据，请离线保存</span>
       </div>
@@ -1627,6 +1736,7 @@ async function logout() {
       </div>
       <p class="tip">退出只删除本机身份文件，笔记仍加密保存在本地数据库。</p>
       <button class="submit danger-ghost" @click="logout">退出并清除本机身份</button>
+      <button class="submit danger-ghost" @click="showDeleteAccount = true">注销账号并删除数据…</button>
     </div>
 
     <p v-if="modalError" class="error">{{ modalError }}</p>
@@ -1654,6 +1764,31 @@ async function logout() {
     :account-id="session.identity.account_id"
     @close="showIdentityQr = false"
   />
+
+  <Modal v-if="showAddAccount" title="添加账号" size="sm" @close="showAddAccount = false">
+    <p class="tip">新建一个身份，或粘贴已有身份串。账号之间数据完全隔离，可随时切换。</p>
+    <button class="submit secondary" :disabled="busy" @click="addNewAccount">新建身份并添加</button>
+    <label class="field-label">或粘贴身份串</label>
+    <textarea v-model="addIdentityInput" class="field textarea mono" rows="3" spellcheck="false" placeholder="knot1…" />
+    <button class="submit" :disabled="busy || !addIdentityInput.trim()" @click="importAccount">添加并切换</button>
+    <p v-if="modalError" class="error">{{ modalError }}</p>
+  </Modal>
+
+  <Modal v-if="showDeleteAccount" title="注销账号" size="sm" @close="showDeleteAccount = false">
+    <p class="tip">
+      这会永久删除你创建且只有你一个成员的组织、全部条目、附件、评论与审计记录，并退出其他组织。
+      如果你仍是多人组织的创建者，需要先转让所有权。此操作不可撤销。
+    </p>
+    <label class="field-label">输入「注销」确认</label>
+    <input v-model="deleteConfirm" class="field" placeholder="注销" />
+    <div class="row-2">
+      <button class="submit secondary" @click="showDeleteAccount = false">取消</button>
+      <button class="submit danger-ghost" :disabled="busy || deleteConfirm !== '注销'" @click="deleteAccount">
+        {{ busy ? '注销中…' : '确认注销' }}
+      </button>
+    </div>
+    <p v-if="modalError" class="error">{{ modalError }}</p>
+  </Modal>
 
   <ActivityFeed
     v-if="showFeed"
@@ -3262,6 +3397,22 @@ h2 {
   border: 1px solid #f3d6b4;
   color: #8a4b17;
   font-size: 12px;
+}
+
+.account-list {
+  margin-bottom: 8px;
+}
+
+.account-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.account-list li:last-child {
+  border-bottom: none;
 }
 
 .toggle-row {

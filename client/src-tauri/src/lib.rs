@@ -17,7 +17,95 @@ pub struct AppState {
     close_to_tray: Mutex<bool>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+struct IdentityProfile {
+    account_id: String,
+    identity: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone)]
+struct IdentityProfiles {
+    #[serde(default)]
+    active: String,
+    #[serde(default)]
+    profiles: Vec<IdentityProfile>,
+}
+
+fn load_profiles_from(dir: &std::path::Path) -> IdentityProfiles {
+    fs::read_to_string(dir.join("identities.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn account_db_path(dir: &std::path::Path, account_id: &str) -> PathBuf {
+    dir.join(format!("knot-{account_id}.db"))
+}
+
 impl AppState {
+    fn profiles_path(&self) -> PathBuf {
+        self.data_dir.join("identities.json")
+    }
+
+    fn load_profiles(&self) -> IdentityProfiles {
+        load_profiles_from(&self.data_dir)
+    }
+
+    fn save_profiles(&self, profiles: &IdentityProfiles) -> Result<(), String> {
+        let text = serde_json::to_string_pretty(profiles).map_err(|e| e.to_string())?;
+        fs::write(self.profiles_path(), text).map_err(|e| format!("写入账号列表失败: {e}"))
+    }
+
+    /// 指向某个账号的本地库；首次从旧的单库 knot.db 迁移。
+    fn switch_db(&self, account_id: Option<&str>) -> Result<(), String> {
+        let guest = self.data_dir.join("knot.db");
+        let path = match account_id {
+            Some(id) => account_db_path(&self.data_dir, id),
+            None => guest.clone(),
+        };
+
+        let mut guard = self.db.lock().map_err(|_| "数据库锁损坏".to_string())?;
+        // 先释放旧连接，避免 SQLite 文件在打开状态下被移动
+        *guard = rusqlite::Connection::open_in_memory().map_err(|e| e.to_string())?;
+
+        if account_id.is_some() && !path.exists() && guest.exists() {
+            let _ = fs::rename(&guest, &path);
+            for suffix in ["-wal", "-shm"] {
+                let from = self.data_dir.join(format!("knot.db{suffix}"));
+                let to = self.data_dir.join(format!("knot-{}.db{suffix}", account_id.unwrap()));
+                if from.exists() {
+                    let _ = fs::rename(from, to);
+                }
+            }
+        }
+
+        *guard = store::open(&path).map_err(|e| format!("打开本地库失败: {e}"))?;
+        Ok(())
+    }
+
+    /// 记住身份（写入账号列表、设为当前、切换到对应本地库）。
+    fn remember_identity(&self, identity: &str) -> Result<crypto::IdentityInfo, String> {
+        let seed = crypto::decode_identity(identity)?;
+        let keys = crypto::derive(seed)?;
+        let normalized = crypto::encode_identity(&seed);
+        let account_id = keys.account_id();
+
+        let mut profiles = self.load_profiles();
+        profiles.profiles.retain(|p| p.account_id != account_id);
+        profiles.profiles.push(IdentityProfile {
+            account_id: account_id.clone(),
+            identity: normalized.clone(),
+        });
+        profiles.active = account_id.clone();
+        self.save_profiles(&profiles)?;
+
+        write_identity_file(&self.identity_path(), &normalized)?;
+        *self.identity.lock().map_err(|_| "身份状态锁损坏".to_string())? = Some(normalized.clone());
+        self.switch_db(Some(&account_id))?;
+
+        Ok(crypto::identity_info(&keys, normalized))
+    }
+
     fn identity_string(&self) -> Result<String, String> {
         self.identity
             .lock()
@@ -50,10 +138,8 @@ fn write_identity_file(path: &PathBuf, identity: &str) -> Result<(), String> {
 
 #[tauri::command]
 fn identity_create(state: State<'_, AppState>) -> Result<crypto::IdentityInfo, String> {
-    let (keys, identity) = crypto::generate_identity()?;
-    write_identity_file(&state.identity_path(), &identity)?;
-    *state.identity.lock().map_err(|_| "身份状态锁损坏".to_string())? = Some(identity.clone());
-    Ok(crypto::identity_info(&keys, identity))
+    let (_keys, identity) = crypto::generate_identity()?;
+    state.remember_identity(&identity)
 }
 
 /// 只生成、不落盘：用于「轮换身份」时先拿到新身份与新公钥。
@@ -75,12 +161,87 @@ fn sign_message(identity: String, message: String) -> Result<String, String> {
 
 #[tauri::command]
 fn identity_import(identity: String, state: State<'_, AppState>) -> Result<crypto::IdentityInfo, String> {
-    let seed = crypto::decode_identity(&identity)?;
-    let keys = crypto::derive(seed)?;
-    let normalized = crypto::encode_identity(&seed);
-    write_identity_file(&state.identity_path(), &normalized)?;
-    *state.identity.lock().map_err(|_| "身份状态锁损坏".to_string())? = Some(normalized.clone());
-    Ok(crypto::identity_info(&keys, normalized))
+    state.remember_identity(&identity)
+}
+
+#[tauri::command]
+fn identity_profiles(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let profiles = state.load_profiles();
+    Ok(serde_json::json!({
+        "active": profiles.active,
+        "profiles": profiles.profiles.iter().map(|p| serde_json::json!({
+            "account_id": p.account_id,
+            "active": p.account_id == profiles.active,
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+#[tauri::command]
+fn account_activate(account_id: String, state: State<'_, AppState>) -> Result<(), String> {
+    let profiles = state.load_profiles();
+    let entry = profiles
+        .profiles
+        .iter()
+        .find(|p| p.account_id == account_id)
+        .ok_or_else(|| "本机没有这个账号".to_string())?
+        .clone();
+    state.remember_identity(&entry.identity)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn account_forget(account_id: String, state: State<'_, AppState>) -> Result<(), String> {
+    let mut profiles = state.load_profiles();
+    if profiles.active == account_id {
+        return Err("请先切换到其他账号，再移除当前账号".into());
+    }
+    profiles.profiles.retain(|p| p.account_id != account_id);
+    state.save_profiles(&profiles)?;
+
+    let base = account_db_path(&state.data_dir, &account_id);
+    let _ = fs::remove_file(&base);
+    let _ = fs::remove_file(base.with_file_name(format!("{}-wal", base.file_name().unwrap().to_string_lossy())));
+    let _ = fs::remove_file(base.with_file_name(format!("{}-shm", base.file_name().unwrap().to_string_lossy())));
+    Ok(())
+}
+
+/// 注销账号后清理本机数据：清空库、移除当前身份与账号列表。
+#[tauri::command]
+fn local_wipe(state: State<'_, AppState>) -> Result<(), String> {
+    {
+        let conn = state.db.lock().map_err(|_| "数据库锁损坏".to_string())?;
+        conn.execute_batch("DELETE FROM items; DELETE FROM orgs; DELETE FROM meta;")
+            .map_err(|e| e.to_string())?;
+        let _ = conn.execute_batch("VACUUM;");
+    }
+    if let Ok(mut keys) = state.item_keys.lock() {
+        keys.clear();
+    }
+
+    let profiles = state.load_profiles();
+    let account_id = state
+        .identity
+        .lock()
+        .map_err(|_| "身份状态锁损坏".to_string())?
+        .clone()
+        .and_then(|identity| crypto::decode_identity(&identity).ok())
+        .and_then(|seed| crypto::derive(seed).ok())
+        .map(|keys| keys.account_id())
+        .or_else(|| if profiles.active.is_empty() { None } else { Some(profiles.active.clone()) });
+
+    if let Some(account_id) = account_id {
+        let mut remaining = profiles.clone();
+        remaining.profiles.retain(|p| p.account_id != account_id);
+        remaining.active = String::new();
+        state.save_profiles(&remaining)?;
+        let base = account_db_path(&state.data_dir, &account_id);
+        let _ = fs::remove_file(&base);
+    }
+
+    let _ = fs::remove_file(state.identity_path());
+    *state.identity.lock().map_err(|_| "身份状态锁损坏".to_string())? = None;
+    state.switch_db(None)?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -102,6 +263,12 @@ fn identity_logout(state: State<'_, AppState>) -> Result<(), String> {
     }
     let _ = fs::remove_file(state.identity_path());
     *state.identity.lock().map_err(|_| "身份状态锁损坏".to_string())? = None;
+
+    // 退出登录：清掉当前账号，但保留账号列表与各自的本地库，方便之后切回
+    let mut profiles = state.load_profiles();
+    profiles.active = String::new();
+    state.save_profiles(&profiles)?;
+    state.switch_db(None)?;
     Ok(())
 }
 
@@ -751,14 +918,20 @@ pub fn run() {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
 
-            app.manage(AppState {
+            let state = AppState {
                 data_dir,
                 db: Mutex::new(conn),
-                identity: Mutex::new(identity),
+                identity: Mutex::new(identity.clone()),
                 events: Mutex::new(None),
                 item_keys: Mutex::new(std::collections::HashMap::new()),
                 close_to_tray: Mutex::new(true),
-            });
+            };
+
+            // 有身份时切换到该账号的独立本地库（旧的 knot.db 会自动迁移）
+            if let Some(identity) = identity {
+                let _ = state.remember_identity(&identity);
+            }
+            app.manage(state);
 
             #[cfg(desktop)]
             {
@@ -811,6 +984,10 @@ pub fn run() {
             get_close_to_tray,
             identity_create,
             identity_generate,
+            identity_profiles,
+            account_activate,
+            account_forget,
+            local_wipe,
             sign_message,
             identity_import,
             identity_current,

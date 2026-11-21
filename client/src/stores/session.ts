@@ -431,6 +431,12 @@ export const useSession = defineStore('session', {
       clearTokens()
 
       this.identity = await invoke<IdentityInfo>('identity_import', { identity: next.identity })
+      // 旧身份已停用，从本机账号列表中移除（本地库也一并删除）
+      try {
+        await invoke('account_forget', { accountId: previous.account_id })
+      } catch {
+        // 旧账号清理失败不影响新身份使用
+      }
       await this.enter()
 
       const failures: string[] = []

@@ -251,6 +251,7 @@ export const api = {
     request<{ keyVersion: number }>(`/v1/orgs/${orgId}/rotation/complete`, { method: 'POST' }),
   rotationCancel: (orgId: string) =>
     request<{ keyVersion: number }>(`/v1/orgs/${orgId}/rotation/cancel`, { method: 'POST' }),
+  deleteAccount: () => request<void>('/v1/me', { method: 'DELETE' }),
   rotateIdentity: (body: {
     newAccountId: string
     newSignPublicKey: string
