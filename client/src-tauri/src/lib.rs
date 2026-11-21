@@ -913,10 +913,22 @@ pub fn run() {
             let data_dir = app.path().app_data_dir()?;
             fs::create_dir_all(&data_dir)?;
             let conn = store::open(&data_dir.join("knot.db"))?;
-            let identity = fs::read_to_string(data_dir.join("identity.key"))
+            let mut identity = fs::read_to_string(data_dir.join("identity.key"))
                 .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
+
+            // identity.key 丢失时回退到账号列表里记录的当前身份
+            if identity.is_none() {
+                let profiles = load_profiles_from(&data_dir);
+                if !profiles.active.is_empty() {
+                    identity = profiles
+                        .profiles
+                        .iter()
+                        .find(|p| p.account_id == profiles.active)
+                        .map(|p| p.identity.clone());
+                }
+            }
 
             let state = AppState {
                 data_dir,
