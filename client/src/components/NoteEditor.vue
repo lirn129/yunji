@@ -11,7 +11,8 @@ import { useEditLock } from '../lib/editLock'
 import ItemPermissions from './ItemPermissions.vue'
 import ItemHistory from './ItemHistory.vue'
 import CommentPanel from './CommentPanel.vue'
-import { EyeOff, GitMerge, Globe, History, KeyRound, Lock, MessageSquare, Pin, ShieldCheck, Trash2, Unlock } from 'lucide-vue-next'
+import ActionSheet from './ActionSheet.vue'
+import { EyeOff, GitMerge, Globe, History, KeyRound, Lock, MessageSquare, MoreHorizontal, Pin, ShieldCheck, Trash2, Unlock } from 'lucide-vue-next'
 import PasswordMenu from './PasswordMenu.vue'
 import LockConfirm from './LockConfirm.vue'
 import ConflictDialog from './ConflictDialog.vue'
@@ -50,6 +51,32 @@ const zoom = ref<{ attachment: Attachment; url: string } | null>(null)
 const showAcl = ref(false)
 const metaLine = ref('')
 const showHistory = ref(false)
+const showSheet = ref(false)
+
+const sheetActions = computed(() => [
+  { key: 'pin', label: draft.pinned ? '取消置顶' : '置顶' },
+  { key: 'scope', label: scope.value === 'private' ? '改为组织可见' : '改为仅自己可见' },
+  { key: 'lock', label: editLocked.value ? '临时解锁编辑' : '锁定编辑' },
+  { key: 'password', label: props.item.locked ? '修改 / 移除条目密码' : '设置条目密码' },
+  { key: 'acl', label: '条目权限' },
+  { key: 'comments', label: '讨论' },
+  { key: 'history', label: '修改历史' },
+  { key: 'delete', label: confirming.value ? '再次点击确认删除' : '删除', danger: true },
+])
+
+function onSheetAction(key: string) {
+  showSheet.value = false
+  switch (key) {
+    case 'pin': togglePin(); break
+    case 'scope': void toggleScope(); break
+    case 'lock': editLocked.value ? requestUnlock() : lockEditing(); break
+    case 'password': showLock.value = true; break
+    case 'acl': showAcl.value = true; break
+    case 'comments': showComments.value = true; break
+    case 'history': showHistory.value = true; break
+    case 'delete': void remove(); break
+  }
+}
 const showComments = ref(false)
 const showLock = ref(false)
 const showConflict = ref(false)
@@ -311,6 +338,9 @@ onBeforeUnmount(() => {
         >
           <Trash2 :size="15" />
         </button>
+        <button class="icon-btn mobile-more" title="更多操作" @click="showSheet = true">
+          <MoreHorizontal :size="17" />
+        </button>
       </div>
     </header>
 
@@ -399,6 +429,13 @@ onBeforeUnmount(() => {
     <ItemPermissions v-if="showAcl" :item="item" @close="showAcl = false" />
     <CommentPanel v-if="showComments" :item="item" @close="showComments = false" />
     <ItemHistory v-if="showHistory" :item="item" @close="showHistory = false" />
+    <ActionSheet
+      v-if="showSheet"
+      title="条目操作"
+      :actions="sheetActions"
+      @close="showSheet = false"
+      @select="onSheetAction"
+    />
     <LockConfirm v-if="lockConfirming" @confirm="confirmUnlock" @cancel="cancelUnlock" />
     <ConflictDialog
       v-if="showConflict && draft.conflictOf"
@@ -802,6 +839,21 @@ onBeforeUnmount(() => {
   height: 18px;
   background: var(--border);
   margin: 0 5px;
+}
+
+.mobile-more {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  .bar-actions .icon-btn:not(.mobile-more),
+  .bar-actions .bar-sep {
+    display: none;
+  }
+
+  .mobile-more {
+    display: inline-flex;
+  }
 }
 
 .icon-btn.on {

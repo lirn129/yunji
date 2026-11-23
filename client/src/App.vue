@@ -17,6 +17,7 @@ import {
   Lock,
   Pin,
   LogIn,
+  MoreHorizontal,
   Plus,
   Search,
   Settings,
@@ -37,6 +38,7 @@ import SetupView from './components/SetupView.vue'
 import NoteEditor from './components/NoteEditor.vue'
 import TodoEditor from './components/TodoEditor.vue'
 import Modal from './components/Modal.vue'
+import ActionSheet from './components/ActionSheet.vue'
 import ActivityFeed from './components/ActivityFeed.vue'
 import VirtualList from './components/VirtualList.vue'
 import UnlockPanel from './components/UnlockPanel.vue'
@@ -108,6 +110,7 @@ const newIdentityText = ref('')
 const showNewIdentity = ref(false)
 const showFeed = ref(false)
 const feedUnread = ref(0)
+const showOrgSheet = ref(false)
 const closeToTray = ref(true)
 const profiles = ref<Array<{ account_id: string; server: string; active: boolean }>>([])
 const forgetTarget = ref('')
@@ -957,6 +960,41 @@ async function toggleCloseToTray() {
   }
 }
 
+const orgSheetActions = computed(() => {
+  const actions = [] as Array<{ key: string; label: string; disabled?: boolean }>
+  if (session.items.length) {
+    actions.push({ key: 'select', label: selectMode.value ? '退出批量选择' : '批量选择' })
+  }
+  actions.push(
+    { key: 'invite', label: '邀请成员', disabled: !canManage.value },
+    { key: 'members', label: '成员与邀请' },
+    { key: 'trash', label: '回收站' },
+    { key: 'settings', label: '组织设置' },
+  )
+  return actions
+})
+
+function onOrgSheetAction(key: string) {
+  showOrgSheet.value = false
+  switch (key) {
+    case 'select':
+      selectMode.value ? exitSelect() : (selectMode.value = true)
+      break
+    case 'invite':
+      showInvite.value = true
+      break
+    case 'members':
+      openMembers()
+      break
+    case 'trash':
+      openTrash()
+      break
+    case 'settings':
+      openOrgSettings()
+      break
+  }
+}
+
 async function refreshFeedBadge() {
   if (!session.currentOrgId && session.orgs.length === 0) {
     feedUnread.value = 0
@@ -1187,21 +1225,26 @@ async function logout() {
         <h2>{{ session.currentOrg?.name ?? '未选择组织' }}</h2>
         <span v-if="presenceLabel" class="presence-pill">● {{ presenceLabel }}</span>
         <div class="list-actions">
-          <button
-            v-if="session.items.length"
-            class="icon-btn"
-            :class="{ on: selectMode }"
-            title="批量选择"
-            @click="selectMode ? exitSelect() : (selectMode = true)"
-          >
-            <ListChecks :size="16" />
+          <div class="desktop-actions">
+            <button
+              v-if="session.items.length"
+              class="icon-btn"
+              :class="{ on: selectMode }"
+              title="批量选择"
+              @click="selectMode ? exitSelect() : (selectMode = true)"
+            >
+              <ListChecks :size="16" />
+            </button>
+            <button class="icon-btn" title="邀请成员" :disabled="!canManage" @click="showInvite = true">
+              <UserPlus :size="16" />
+            </button>
+            <button class="icon-btn" title="成员" @click="openMembers"><Users :size="16" /></button>
+            <button class="icon-btn" title="回收站" @click="openTrash"><Trash2 :size="16" /></button>
+            <button class="icon-btn" title="组织设置" @click="openOrgSettings"><Settings2 :size="16" /></button>
+          </div>
+          <button class="icon-btn mobile-more" title="更多操作" @click="showOrgSheet = true">
+            <MoreHorizontal :size="17" />
           </button>
-          <button class="icon-btn" title="邀请成员" :disabled="!canManage" @click="showInvite = true">
-            <UserPlus :size="16" />
-          </button>
-          <button class="icon-btn" title="成员" @click="openMembers"><Users :size="16" /></button>
-          <button class="icon-btn" title="回收站" @click="openTrash"><Trash2 :size="16" /></button>
-          <button class="icon-btn" title="组织设置" @click="openOrgSettings"><Settings2 :size="16" /></button>
         </div>
       </header>
 
@@ -1821,6 +1864,14 @@ async function logout() {
     </div>
     <p v-if="modalError" class="error">{{ modalError }}</p>
   </Modal>
+
+  <ActionSheet
+    v-if="showOrgSheet"
+    title="组织操作"
+    :actions="orgSheetActions"
+    @close="showOrgSheet = false"
+    @select="onOrgSheetAction"
+  />
 
   <ActivityFeed
     v-if="showFeed"
@@ -3458,6 +3509,25 @@ h2 {
   max-width: 220px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.desktop-actions {
+  display: flex;
+  gap: 2px;
+}
+
+.mobile-more {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  .desktop-actions {
+    display: none;
+  }
+
+  .mobile-more {
+    display: inline-flex;
+  }
 }
 
 .toggle-row {
