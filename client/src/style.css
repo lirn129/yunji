@@ -70,6 +70,12 @@ body,
   }
 }
 
+/* 扫码时让 WebView 透明，露出背后的相机预览（windowed 模式） */
+body.knot-scanning,
+body.knot-scanning #app {
+  background: transparent !important;
+}
+
 body {
   background: var(--bg);
   color: var(--text);

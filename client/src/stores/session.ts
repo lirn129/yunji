@@ -54,19 +54,35 @@ let reminderTimer: number | undefined
 let undoTimer: number | undefined
 let lastTodoRefresh = 0
 
-/** 解开密钥环信封：新格式是 OMK 历史数组，旧格式是单个 OMK 字符串。 */
+/**
+ * 解开密钥环信封。
+ * - 新格式（轮换后）：明文是 OMK 历史数组的 JSON
+ * - 旧格式（0.1.x）：明文是 32 字节 OMK，open_from_self 返回的 base64 就是 OMK 本身
+ * 注意：不能对旧格式做 base64 解码，否则会得到乱码并导致条目静默解密失败。
+ */
 async function keyringChain(orgId: string, wrapped: string): Promise<string[]> {
-  const plain = b64ToText(await invoke<string>('open_from_self', { blob: wrapped, aad: orgId }))
+  const opened = await invoke<string>('open_from_self', { blob: wrapped, aad: orgId })
   try {
-    const parsed = JSON.parse(plain) as unknown
-    if (Array.isArray(parsed)) {
-      return parsed.filter((v): v is string => typeof v === 'string' && v.length > 0)
+    const text = b64ToText(opened)
+    if (text.trimStart().startsWith('[')) {
+      const parsed = JSON.parse(text) as unknown
+      if (Array.isArray(parsed)) {
+        return parsed.filter((v): v is string => typeof v === 'string' && v.length > 0)
+      }
     }
   } catch {
-    // 旧格式：明文就是 OMK
+    // 不是 JSON：按旧格式处理
   }
-  const single = plain.trim()
-  return single ? [single] : []
+  return opened ? [opened] : []
+}
+
+/** OMK 必须是 32 字节的 base64（44 字符带填充）。 */
+function isOmk(value: string): boolean {
+  try {
+    return atob(value).length === 32
+  } catch {
+    return false
+  }
 }
 
 const rotationKeyStore = (orgId: string) => `knot-rotation:${orgId}`
@@ -294,8 +310,8 @@ export const useSession = defineStore('session', {
 
       for (const remoteOrg of remote) {
         const local = this.orgs.find((o) => o.org_id === remoteOrg.id && o.server === this.server)
-        // 已是最新密钥版本：不用动
-        if (local && local.key_version >= remoteOrg.keyVersion) continue
+        // 已是最新密钥版本且本机 OMK 有效：不用动
+        if (local && local.key_version >= remoteOrg.keyVersion && isOmk(local.omk)) continue
 
         const entry = keyring.find((k) => k.orgId === remoteOrg.id)
         if (!entry) {
@@ -1393,6 +1409,7 @@ export const useSession = defineStore('session', {
         const parts = [`上行 ${result.pushed}`, `下行 ${result.pulled}`]
         if (result.conflicts) parts.push(`冲突 ${result.conflicts}`)
         if (result.denied) parts.push(`无权限 ${result.denied}`)
+        if (result.undecrypted) parts.push(`无法解密 ${result.undecrypted}`)
         this.status =
           result.pushed + result.pulled + result.conflicts + result.denied === 0
             ? '已是最新'

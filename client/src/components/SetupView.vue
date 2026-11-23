@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { MonitorSmartphone, ScanLine, Server, ShieldCheck, Users } from 'lucide-vue-next'
 import { useSession } from '../stores/session'
@@ -78,12 +78,16 @@ async function scanIdentity() {
       throw new Error('未获得相机权限，请在系统设置中允许后重试')
     }
 
+    const timer = window.setTimeout(() => {
+      // 超时后必须停掉相机，否则预览会一直占用摄像头且没有任何界面
+      void mod.cancel().catch(() => undefined)
+    }, 20000)
     const result = await Promise.race([
       mod.scan({ windowed: true, formats: [mod.Format.QRCode] }),
       new Promise<never>((_, reject) =>
-        window.setTimeout(() => reject(new Error('无法启动相机，请检查权限，或改用粘贴身份串')), 15000),
+        window.setTimeout(() => reject(new Error('无法启动相机，请检查权限，或改用粘贴身份串')), 20000),
       ),
-    ])
+    ]).finally(() => window.clearTimeout(timer))
     const raw = (result.content ?? '').trim()
     const identity = raw.replace(/^knot:\/\/identity\//i, '').replace(/^knot:/i, '').trim()
     if (!identity.startsWith('knot1')) {
@@ -99,6 +103,27 @@ async function scanIdentity() {
     scanning.value = false
   }
 }
+
+async function cancelScan() {
+  try {
+    const mod = await import('@tauri-apps/plugin-barcode-scanner')
+    await mod.cancel()
+  } catch {
+    // 相机可能已经关闭
+  }
+  scanning.value = false
+}
+
+/** windowed 模式相机预览在 WebView 背后，必须把页面背景切透明才能看到。 */
+watch(scanning, (active) => {
+  document.body.classList.toggle('knot-scanning', active)
+  document.documentElement.classList.toggle('knot-scanning', active)
+})
+
+onBeforeUnmount(() => {
+  document.body.classList.remove('knot-scanning')
+  document.documentElement.classList.remove('knot-scanning')
+})
 
 async function importIdentity() {
   if (!identityInput.value.trim()) {
@@ -119,7 +144,7 @@ async function importIdentity() {
 </script>
 
 <template>
-  <div class="setup">
+  <div class="setup" :class="{ scanning }">
     <section class="hero">
       <div class="brand-line">
         <span class="logo">K</span>
@@ -228,6 +253,12 @@ async function importIdentity() {
 
       <p v-if="error" class="error">{{ error }}</p>
     </section>
+
+    <div v-if="scanning" class="scan-overlay">
+      <div class="scan-frame" />
+      <p class="scan-tip">把电脑上的身份二维码放进框内</p>
+      <button class="scan-cancel" @click="cancelScan">取消扫描</button>
+    </div>
   </div>
 </template>
 
@@ -245,6 +276,49 @@ async function importIdentity() {
     radial-gradient(900px 520px at 18% -10%, #ffe7d5 0%, transparent 60%),
     radial-gradient(760px 460px at 100% 110%, #fdf3e8 0%, transparent 55%),
     var(--bg);
+}
+
+.setup.scanning {
+  background: transparent !important;
+}
+
+.setup.scanning > :not(.scan-overlay) {
+  visibility: hidden;
+}
+
+.scan-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  background: transparent;
+}
+
+.scan-frame {
+  width: min(68vw, 300px);
+  aspect-ratio: 1;
+  border: 2px solid rgba(255, 255, 255, 0.95);
+  border-radius: 24px;
+  box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.42);
+}
+
+.scan-tip {
+  margin: 0;
+  color: #fff;
+  font-size: 13px;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+}
+
+.scan-cancel {
+  padding: 9px 20px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.92);
+  color: #222;
+  font-size: 13px;
 }
 
 .hero {

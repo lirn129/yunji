@@ -9,6 +9,8 @@ export interface SyncResult {
   pulled: number
   conflicts: number
   denied: number
+  /** 拉取到但无法解密的条目数（通常是密钥环/OMK 不匹配） */
+  undecrypted: number
 }
 
 interface Sealed {
@@ -60,7 +62,7 @@ async function openRemote(org: OrgRow, remote: RemoteItem): Promise<Opened | nul
   return null
 }
 
-async function applyRemote(org: OrgRow, remote: RemoteItem): Promise<void> {
+async function applyRemote(org: OrgRow, remote: RemoteItem): Promise<boolean> {
   const local = await invoke<ItemRow | null>('item_get', { itemId: remote.itemId })
 
   if (remote.deleted) {
@@ -69,11 +71,11 @@ async function applyRemote(org: OrgRow, remote: RemoteItem): Promise<void> {
         item: { ...local, rev: remote.rev, dirty: false, deleted: true, updated_at: remote.updatedAt },
       })
     }
-    return
+    return true
   }
 
   // 自己设备的写回不需要覆盖本地（可能已有更新的编辑）
-  if (remote.deviceId === deviceId() && local) return
+  if (remote.deviceId === deviceId() && local) return true
 
   const opened = await openRemote(org, remote)
   if (opened === null) {
@@ -90,8 +92,9 @@ async function applyRemote(org: OrgRow, remote: RemoteItem): Promise<void> {
         rev: remote.rev,
         updatedAt: remote.updatedAt,
       })
+      return true
     }
-    return
+    return false
   }
 
   // 本地有未推送的修改时，先把本地版本存为冲突副本，避免丢数据
@@ -122,6 +125,7 @@ async function applyRemote(org: OrgRow, remote: RemoteItem): Promise<void> {
       updated_at: remote.updatedAt,
     },
   })
+  return true
 }
 
 function withConflictTitle(payload: string, label: string, originalId?: string): string {
@@ -187,6 +191,7 @@ export async function syncOrg(org: OrgRow): Promise<SyncResult> {
   let pulled = 0
   let conflicts = 0
   let denied = 0
+  let undecrypted = 0
 
   const dirty = await invoke<ItemRow[]>('item_list_dirty', { orgId: org.org_id })
   for (const item of dirty) {
@@ -248,7 +253,8 @@ export async function syncOrg(org: OrgRow): Promise<SyncResult> {
   for (let page = 0; page < 100; page += 1) {
     const res = await api.changes(org.org_id, cursor)
     for (const remote of res.data.items) {
-      await applyRemote(org, remote)
+      const applied = await applyRemote(org, remote)
+      if (!applied) undecrypted += 1
       pulled += 1
     }
     if (res.data.nextCursor > cursor) {
@@ -258,5 +264,5 @@ export async function syncOrg(org: OrgRow): Promise<SyncResult> {
     if (!res.data.hasMore) break
   }
 
-  return { pushed, pulled, conflicts, denied }
+  return { pushed, pulled, conflicts, denied, undecrypted }
 }
