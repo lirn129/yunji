@@ -257,6 +257,8 @@ export const useSession = defineStore('session', {
           DEVICE_NAME,
           this.identity.enc_public_key,
         )
+        // 记住该账号使用的服务器，切换账号时恢复
+        void invoke('account_set_server', { server: this.server }).catch(() => undefined)
       } catch (error) {
         // 服务端不可达时保持离线可用
         this.error = `离线模式：${errorMessage(error)}`

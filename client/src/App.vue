@@ -27,7 +27,7 @@ import {
   Users,
 } from 'lucide-vue-next'
 import { useSession } from './stores/session'
-import { api, errorMessage, platform, serverUrl } from './lib/api'
+import { api, errorMessage, platform, serverUrl, setServerUrl } from './lib/api'
 import { exportArchive, exportPlaintext } from './lib/export'
 import { sortMembers } from './lib/members'
 import { ACCENTS, prefs, setAccent, setDensity } from './lib/appearance'
@@ -109,7 +109,8 @@ const showNewIdentity = ref(false)
 const showFeed = ref(false)
 const feedUnread = ref(0)
 const closeToTray = ref(true)
-const profiles = ref<Array<{ account_id: string; active: boolean }>>([])
+const profiles = ref<Array<{ account_id: string; server: string; active: boolean }>>([])
+const forgetTarget = ref('')
 const activeAccount = ref('')
 const showAddAccount = ref(false)
 const addIdentityInput = ref('')
@@ -733,9 +734,10 @@ async function removeMember(accountId: string) {
 
 async function loadProfiles() {
   try {
-    const res = await invoke<{ active: string; profiles: Array<{ account_id: string; active: boolean }> }>(
-      'identity_profiles',
-    )
+    const res = await invoke<{
+      active: string
+      profiles: Array<{ account_id: string; server: string; active: boolean }>
+    }>('identity_profiles')
     profiles.value = res.profiles
     activeAccount.value = res.active
   } catch {
@@ -747,7 +749,10 @@ async function switchAccount(accountId: string) {
   if (accountId === activeAccount.value) return
   busy.value = true
   try {
-    await invoke('account_activate', { accountId })
+    // 先停掉当前账号的实时连接与轮询，避免切换数据库瞬间写错库
+    await session.stopRealtime()
+    const res = await invoke<{ server: string }>('account_activate', { accountId })
+    if (res.server) setServerUrl(res.server)
     window.location.reload()
   } catch (error) {
     modalError.value = errorMessage(error)
@@ -756,9 +761,14 @@ async function switchAccount(accountId: string) {
 }
 
 async function forgetAccount(accountId: string) {
+  if (forgetTarget.value !== accountId) {
+    forgetTarget.value = accountId
+    return
+  }
   modalError.value = ''
   try {
     await invoke('account_forget', { accountId })
+    forgetTarget.value = ''
     await loadProfiles()
     flash('已从本机移除该账号（本地缓存已删除，可用身份串重新登录）')
   } catch (error) {
@@ -770,6 +780,7 @@ async function addNewAccount() {
   busy.value = true
   modalError.value = ''
   try {
+    await session.stopRealtime()
     const info = await invoke<{ identity: string }>('identity_generate')
     await invoke('identity_import', { identity: info.identity })
     window.location.reload()
@@ -785,6 +796,7 @@ async function importAccount() {
   busy.value = true
   modalError.value = ''
   try {
+    await session.stopRealtime()
     await invoke('identity_import', { identity: text })
     window.location.reload()
   } catch (error) {
@@ -1668,11 +1680,14 @@ async function logout() {
               {{ profile.account_id.slice(0, 8) }}…{{ profile.account_id.slice(-4) }}
               <span v-if="profile.active" class="self-tag">（当前）</span>
             </span>
+            <span v-if="profile.server" class="mono">{{ profile.server }}</span>
           </span>
-          <button v-if="!profile.active" class="mini" :disabled="busy" @click="switchAccount(profile.account_id)">
-            切换
-          </button>
-          <button v-else class="mini danger" @click="forgetAccount(profile.account_id)">移除…</button>
+          <template v-if="!profile.active">
+            <button class="mini" :disabled="busy" @click="switchAccount(profile.account_id)">切换</button>
+            <button class="mini danger" @click="forgetAccount(profile.account_id)">
+              {{ forgetTarget === profile.account_id ? '确认移除' : '移除' }}
+            </button>
+          </template>
         </li>
       </ul>
       <button class="submit secondary" @click="showAddAccount = true">添加账号</button>

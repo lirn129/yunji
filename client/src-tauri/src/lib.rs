@@ -21,6 +21,9 @@ pub struct AppState {
 struct IdentityProfile {
     account_id: String,
     identity: String,
+    /// 最近一次登录使用的服务端地址，切换账号时一并恢复
+    #[serde(default)]
+    server: String,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Default, Clone)]
@@ -53,7 +56,10 @@ impl AppState {
 
     fn save_profiles(&self, profiles: &IdentityProfiles) -> Result<(), String> {
         let text = serde_json::to_string_pretty(profiles).map_err(|e| e.to_string())?;
-        fs::write(self.profiles_path(), text).map_err(|e| format!("写入账号列表失败: {e}"))
+        let path = self.profiles_path();
+        fs::write(&path, text).map_err(|e| format!("写入账号列表失败: {e}"))?;
+        restrict_file(&path);
+        Ok(())
     }
 
     /// 指向某个账号的本地库；首次从旧的单库 knot.db 迁移。
@@ -83,6 +89,20 @@ impl AppState {
         Ok(())
     }
 
+    /// 记录当前账号最近使用的服务端。
+    fn set_active_server(&self, server: &str) -> Result<(), String> {
+        let mut profiles = self.load_profiles();
+        if profiles.active.is_empty() {
+            return Ok(());
+        }
+        let active = profiles.active.clone();
+        let Some(profile) = profiles.profiles.iter_mut().find(|p| p.account_id == active) else {
+            return Ok(());
+        };
+        profile.server = server.to_string();
+        self.save_profiles(&profiles)
+    }
+
     /// 记住身份（写入账号列表、设为当前、切换到对应本地库）。
     fn remember_identity(&self, identity: &str) -> Result<crypto::IdentityInfo, String> {
         let seed = crypto::decode_identity(identity)?;
@@ -91,10 +111,17 @@ impl AppState {
         let account_id = keys.account_id();
 
         let mut profiles = self.load_profiles();
+        let existing_server = profiles
+            .profiles
+            .iter()
+            .find(|p| p.account_id == account_id)
+            .map(|p| p.server.clone())
+            .unwrap_or_default();
         profiles.profiles.retain(|p| p.account_id != account_id);
         profiles.profiles.push(IdentityProfile {
             account_id: account_id.clone(),
             identity: normalized.clone(),
+            server: existing_server,
         });
         profiles.active = account_id.clone();
         self.save_profiles(&profiles)?;
@@ -124,8 +151,18 @@ impl AppState {
     }
 }
 
+#[cfg(unix)]
+fn restrict_file(path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+}
+
+#[cfg(not(unix))]
+fn restrict_file(_path: &std::path::Path) {}
+
 fn write_identity_file(path: &PathBuf, identity: &str) -> Result<(), String> {
     fs::write(path, identity).map_err(|e| format!("写入身份文件失败: {e}"))?;
+    restrict_file(path);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -171,13 +208,14 @@ fn identity_profiles(state: State<'_, AppState>) -> Result<serde_json::Value, St
         "active": profiles.active,
         "profiles": profiles.profiles.iter().map(|p| serde_json::json!({
             "account_id": p.account_id,
+            "server": p.server,
             "active": p.account_id == profiles.active,
         })).collect::<Vec<_>>(),
     }))
 }
 
 #[tauri::command]
-fn account_activate(account_id: String, state: State<'_, AppState>) -> Result<(), String> {
+fn account_activate(account_id: String, state: State<'_, AppState>) -> Result<serde_json::Value, String> {
     let profiles = state.load_profiles();
     let entry = profiles
         .profiles
@@ -186,7 +224,13 @@ fn account_activate(account_id: String, state: State<'_, AppState>) -> Result<()
         .ok_or_else(|| "本机没有这个账号".to_string())?
         .clone();
     state.remember_identity(&entry.identity)?;
-    Ok(())
+    Ok(serde_json::json!({ "server": entry.server }))
+}
+
+/// 记录当前账号最近使用的服务端，切换账号时恢复，避免把账号登录到错误的服务器。
+#[tauri::command]
+fn account_set_server(server: String, state: State<'_, AppState>) -> Result<(), String> {
+    state.set_active_server(&server)
 }
 
 #[tauri::command]
@@ -236,6 +280,14 @@ fn local_wipe(state: State<'_, AppState>) -> Result<(), String> {
         state.save_profiles(&remaining)?;
         let base = account_db_path(&state.data_dir, &account_id);
         let _ = fs::remove_file(&base);
+        for suffix in ["-wal", "-shm"] {
+            let side = base.with_file_name(format!(
+                "{}{}",
+                base.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+                suffix
+            ));
+            let _ = fs::remove_file(side);
+        }
     }
 
     let _ = fs::remove_file(state.identity_path());
@@ -913,6 +965,11 @@ pub fn run() {
 
             let data_dir = app.path().app_data_dir()?;
             fs::create_dir_all(&data_dir)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o700));
+            }
             let conn = store::open(&data_dir.join("knot.db"))?;
             let mut identity = fs::read_to_string(data_dir.join("identity.key"))
                 .ok()
@@ -999,6 +1056,7 @@ pub fn run() {
             identity_generate,
             identity_profiles,
             account_activate,
+            account_set_server,
             account_forget,
             local_wipe,
             sign_message,
@@ -1328,3 +1386,81 @@ fn archive_open(org_id: String, data: String, state: State<'_, AppState>) -> Res
 }
 
 
+
+
+#[cfg(test)]
+mod account_profile_tests {
+    use super::*;
+
+    fn temp_state() -> (AppState, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("knot-account-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let conn = store::open(&dir.join("knot.db")).unwrap();
+        let state = AppState {
+            data_dir: dir.clone(),
+            db: Mutex::new(conn),
+            identity: Mutex::new(None),
+            events: Mutex::new(None),
+            item_keys: Mutex::new(std::collections::HashMap::new()),
+            close_to_tray: Mutex::new(true),
+        };
+        (state, dir)
+    }
+
+    fn org(org_id: &str, server: &str) -> store::OrgRow {
+        store::OrgRow {
+            org_id: org_id.to_string(),
+            server: server.to_string(),
+            name: "测试组织".into(),
+            role: "owner".into(),
+            omk: crypto::random_key_b64(),
+            omk_history: "[]".into(),
+            key_version: 1,
+            cursor: 0,
+            joined_at: "2026-01-01T00:00:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn profiles_keep_servers_and_separate_databases() {
+        let (state, dir) = temp_state();
+        let (_, id_a) = crypto::generate_identity().unwrap();
+        let (_, id_b) = crypto::generate_identity().unwrap();
+
+        let info_a = state.remember_identity(&id_a).unwrap();
+        let info_b = crypto::derive(crypto::decode_identity(&id_b).unwrap()).unwrap().account_id();
+        state.set_active_server("http://server-a").unwrap();
+        {
+            let conn = state.db.lock().unwrap();
+            store::upsert_org(&conn, &org("11111111-1111-1111-1111-111111111111", "http://server-a")).unwrap();
+        }
+
+        state.remember_identity(&id_b).unwrap();
+        state.set_active_server("http://server-b").unwrap();
+        {
+            let conn = state.db.lock().unwrap();
+            store::upsert_org(&conn, &org("22222222-2222-2222-2222-222222222222", "http://server-b")).unwrap();
+        }
+
+        let profiles = state.load_profiles();
+        let a = profiles.profiles.iter().find(|p| p.account_id == info_a.account_id).unwrap();
+        assert_eq!(a.server, "http://server-a");
+        let b = profiles.profiles.iter().find(|p| p.account_id == info_b).unwrap();
+        assert_eq!(b.server, "http://server-b");
+
+        // 切回 A：恢复 A 的服务器与独立数据库
+        state.remember_identity(&id_a).unwrap();
+        assert_eq!(state.load_profiles().active, info_a.account_id);
+        let orgs = {
+            let conn = state.db.lock().unwrap();
+            store::list_orgs(&conn, "http://server-a").unwrap()
+        };
+        assert_eq!(orgs.len(), 1);
+        assert_eq!(orgs[0].org_id, "11111111-1111-1111-1111-111111111111");
+
+        // A 的 server 在多次激活后仍保留
+        assert_eq!(state.load_profiles().profiles.iter().find(|p| p.account_id == info_a.account_id).unwrap().server, "http://server-a");
+
+        let _ = fs::remove_dir_all(dir);
+    }
+}

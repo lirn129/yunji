@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { MonitorSmartphone, ScanLine, Server, ShieldCheck, Users } from 'lucide-vue-next'
 import { useSession } from '../stores/session'
@@ -13,6 +13,55 @@ const scanning = ref(false)
 const error = ref('')
 
 const canScan = platform() === 'android' || platform() === 'ios'
+
+interface LocalProfile {
+  account_id: string
+  server: string
+  active: boolean
+}
+
+const localProfiles = ref<LocalProfile[]>([])
+const switchingProfile = ref('')
+const forgetProfile = ref('')
+
+async function loadLocalProfiles() {
+  try {
+    const res = await invoke<{ active: string; profiles: LocalProfile[] }>('identity_profiles')
+    localProfiles.value = res.profiles.filter((p) => !p.active)
+  } catch {
+    localProfiles.value = []
+  }
+}
+
+async function useLocalProfile(accountId: string) {
+  switchingProfile.value = accountId
+  error.value = ''
+  try {
+    const res = await invoke<{ server: string }>('account_activate', { accountId })
+    if (res.server) setServerUrl(res.server)
+    window.location.reload()
+  } catch (e) {
+    error.value = errorMessage(e)
+    switchingProfile.value = ''
+  }
+}
+
+async function removeLocalProfile(accountId: string) {
+  if (forgetProfile.value !== accountId) {
+    forgetProfile.value = accountId
+    return
+  }
+  error.value = ''
+  try {
+    await invoke('account_forget', { accountId })
+    forgetProfile.value = ''
+    await loadLocalProfiles()
+  } catch (e) {
+    error.value = errorMessage(e)
+  }
+}
+
+onMounted(loadLocalProfiles)
 
 const serverInput = ref(serverUrl())
 const testing = ref(false)
@@ -200,6 +249,24 @@ async function importIdentity() {
           首次使用请填写你的 Knot 服务端地址；可以先用「测试」确认连通性。
         </p>
         <p v-if="serverError" class="server-error">{{ serverError }}</p>
+      </div>
+
+      <div v-if="localProfiles.length" class="local-accounts">
+        <p class="local-title">本机账号（移除会删除该账号在本机的缓存）</p>
+        <div v-for="profile in localProfiles" :key="profile.account_id" class="local-row">
+          <span class="local-main">
+            <span class="local-id">
+              {{ profile.account_id.slice(0, 6) }}…{{ profile.account_id.slice(-4) }}
+            </span>
+            <span class="local-server">{{ profile.server || '未记录服务器' }}</span>
+          </span>
+          <button class="local-btn" :disabled="!!switchingProfile" @click="useLocalProfile(profile.account_id)">
+            {{ switchingProfile === profile.account_id ? '进入中…' : '进入' }}
+          </button>
+          <button class="local-btn danger" @click="removeLocalProfile(profile.account_id)">
+            {{ forgetProfile === profile.account_id ? '确认移除' : '移除' }}
+          </button>
+        </div>
       </div>
 
       <h2>{{ mode === 'create' ? '创建身份' : '恢复身份' }}</h2>
@@ -419,6 +486,75 @@ h1 {
   border-radius: 20px;
   padding: 30px;
   box-shadow: var(--shadow-lg);
+}
+
+.local-accounts {
+  margin-bottom: 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-panel);
+}
+
+.local-title {
+  margin: 0 0 6px;
+  font-size: 11.5px;
+  color: var(--text-soft);
+}
+
+.local-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 0;
+  border-top: 1px solid var(--border);
+}
+
+.local-row:first-of-type {
+  border-top: none;
+}
+
+.local-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.local-id {
+  font-size: 12px;
+  color: var(--text);
+}
+
+.local-server {
+  font-size: 10.5px;
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.local-btn {
+  font-size: 11.5px;
+  padding: 3px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  color: var(--text-soft);
+  white-space: nowrap;
+}
+
+.local-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.local-btn.danger:hover {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.local-btn:disabled {
+  opacity: 0.6;
 }
 
 .server-block {
