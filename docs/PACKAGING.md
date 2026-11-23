@@ -91,12 +91,16 @@ npx tauri android build --apk --debug --target aarch64 --ci    # 调试包
 npx tauri android build --apk --target aarch64 --ci            # 发布包（已签名）
 ```
 
-签名配置（已就绪，勿提交）：
+签名配置（统一使用全局 release key，勿提交）：
 
-- keystore：`client/src-tauri/gen/android/knot-release.keystore`
-- 密码与别名：`client/src-tauri/gen/android/key.properties`
-- 密码备份：`client/src-tauri/gen/android/.keystore-password`
-- **务必备份 keystore 与密码**；丢失后无法覆盖安装/更新已发布应用
+- keystore：`~/.android-keys/release.keystore`
+- 配置：`~/.android-keys/keystore.properties`（alias `limy-release`）
+- 使用方式：把 `keystore.properties` 复制为
+  `client/src-tauri/gen/android/key.properties` 后直接构建
+- 证书 SHA-256：`32:B7:98:C1:60:2B:2C:FA:9F:F2:0E:56:E7:F8:F0:39:34:AD:7F:BC:4E:04:0E:46:22:22:99:60:07:3E:F7:D1`
+- 旧项目密钥（`knot-release.keystore`，CN=Knot）已停用；从 0.2.4 起换用全局密钥，
+  升级时必须先卸载旧版（签名不同无法覆盖安装）
+- **务必备份全局 keystore 与密码**；丢失后无法覆盖安装/更新已发布应用
 
 安装与联调：
 

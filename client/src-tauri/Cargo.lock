@@ -2346,7 +2346,7 @@ dependencies = [
 
 [[package]]
 name = "knot"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "aes-gcm",
  "argon2",
