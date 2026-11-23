@@ -53,6 +53,9 @@ let feedTimer: number | undefined
 
 onMounted(() => {
   applyListWidth()
+  mobileQuery = window.matchMedia('(max-width: 900px)')
+  isMobile.value = mobileQuery.matches
+  mobileQuery.addEventListener('change', onMobileQueryChange)
   if (isDesktop) {
     invoke<boolean>('get_close_to_tray')
       .then((value) => (closeToTray.value = value))
@@ -65,9 +68,14 @@ onMounted(() => {
   }, 90_000)
 })
 
+function onMobileQueryChange(event: MediaQueryListEvent) {
+  isMobile.value = event.matches
+}
+
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onGlobalKey)
   window.clearInterval(feedTimer)
+  mobileQuery?.removeEventListener('change', onMobileQueryChange)
 })
 
 watch(
@@ -111,6 +119,7 @@ const showNewIdentity = ref(false)
 const showFeed = ref(false)
 const feedUnread = ref(0)
 const showOrgSheet = ref(false)
+const showOrgAdd = ref(false)
 const closeToTray = ref(true)
 const profiles = ref<Array<{ account_id: string; server: string; active: boolean }>>([])
 const forgetTarget = ref('')
@@ -120,6 +129,8 @@ const addIdentityInput = ref('')
 const showDeleteAccount = ref(false)
 const deleteConfirm = ref('')
 const isDesktop = platform() !== 'android' && platform() !== 'ios'
+const isMobile = ref(false)
+let mobileQuery: MediaQueryList | null = null
 
 const presenceLabel = computed(() => {
   const others = session.presence.filter((p) => p.accountId !== session.identity?.account_id)
@@ -1073,7 +1084,11 @@ async function logout() {
   <div
     v-else
     class="shell"
-    :class="{ 'mobile-editor': !!session.selectedItemId, resizing }"
+    :class="{
+      'mobile-editor': !!session.selectedItemId,
+      'has-bottom-nav': isMobile && !session.selectedItemId,
+      resizing,
+    }"
   >
     <aside class="sidebar">
       <div class="brand">
@@ -1134,6 +1149,9 @@ async function logout() {
         <button @click="showCreateOrg = true"><Plus :size="15" /> 新建组织</button>
         <button @click="showJoin = true"><LogIn :size="15" /> 加入组织</button>
       </div>
+      <button class="org-add" title="新建或加入组织" @click="showOrgAdd = true">
+        <Plus :size="17" />
+      </button>
 
       <div class="spacer" />
 
@@ -1430,6 +1448,36 @@ async function logout() {
         </p>
       </div>
     </main>
+
+    <nav v-if="isMobile" class="bottom-nav">
+      <button
+        class="bnav-item"
+        :class="{ active: session.view === 'todos' }"
+        @click="session.setView('todos')"
+      >
+        <ListTodo :size="19" />
+        <span class="bnav-label">待办</span>
+        <span v-if="session.openTodoCount" class="bnav-badge">{{ session.openTodoCount }}</span>
+      </button>
+      <button
+        class="bnav-item"
+        :class="{ active: session.view === 'reminders' }"
+        @click="session.setView('reminders')"
+      >
+        <Bell :size="19" />
+        <span class="bnav-label">提醒</span>
+        <span v-if="session.reminderLog.length" class="bnav-badge">{{ session.reminderLog.length }}</span>
+      </button>
+      <button class="bnav-item" @click="showFeed = true">
+        <ActivityIcon :size="19" />
+        <span class="bnav-label">动态</span>
+        <span v-if="feedUnread" class="bnav-badge">{{ feedUnread > 99 ? '99+' : feedUnread }}</span>
+      </button>
+      <button class="bnav-item" @click="openSettings">
+        <Settings :size="19" />
+        <span class="bnav-label">我的</span>
+      </button>
+    </nav>
   </div>
 
   <Modal v-if="showCreateOrg" title="新建组织" @close="showCreateOrg = false">
@@ -1864,6 +1912,17 @@ async function logout() {
     </div>
     <p v-if="modalError" class="error">{{ modalError }}</p>
   </Modal>
+
+  <ActionSheet
+    v-if="showOrgAdd"
+    title="组织"
+    :actions="[
+      { key: 'create', label: '新建组织' },
+      { key: 'join', label: '加入组织' },
+    ]"
+    @close="showOrgAdd = false"
+    @select="(key: string) => { showOrgAdd = false; key === 'create' ? (showCreateOrg = true) : (showJoin = true) }"
+  />
 
   <ActionSheet
     v-if="showOrgSheet"
@@ -3516,6 +3575,14 @@ h2 {
   gap: 2px;
 }
 
+.org-add {
+  display: none;
+}
+
+.bottom-nav {
+  display: none;
+}
+
 .mobile-more {
   display: none;
 }
@@ -3527,6 +3594,102 @@ h2 {
 
   .mobile-more {
     display: inline-flex;
+  }
+
+  .primary-nav,
+  .account,
+  .org-actions {
+    display: none;
+  }
+
+  .org-add {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    color: var(--text-soft);
+    flex-shrink: 0;
+  }
+
+  .org-add:hover {
+    background: var(--bg-soft);
+    color: var(--text);
+  }
+
+  .bottom-nav {
+    display: flex;
+    align-items: stretch;
+    border-top: 1px solid var(--border);
+    background: var(--bg-panel);
+    padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 22px);
+    z-index: 40;
+  }
+
+  .bnav-item {
+    position: relative;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 7px 2px 2px;
+    color: var(--text-faint);
+    font-size: 10.5px;
+  }
+
+  .bnav-item.active {
+    color: var(--accent);
+  }
+
+  .bnav-item:active {
+    background: var(--bg-soft);
+  }
+
+  .bnav-label {
+    line-height: 1.1;
+  }
+
+  .bnav-badge {
+    position: absolute;
+    top: 3px;
+    left: 55%;
+    min-width: 15px;
+    height: 15px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: var(--accent);
+    color: #fff;
+    font-size: 9.5px;
+    line-height: 15px;
+    text-align: center;
+  }
+
+  .shell.has-bottom-nav {
+    grid-template-rows: auto 1fr auto;
+  }
+
+  .shell.mobile-editor .bottom-nav {
+    display: none;
+  }
+
+  /* 搜索计数放到输入框内部，避免在窄屏上被挤到外面 */
+  .search-row {
+    position: relative;
+  }
+
+  .search {
+    padding-right: 52px;
+  }
+
+  .search-count {
+    position: absolute;
+    right: 24px;
+    top: 50%;
+    transform: translateY(-50%);
+    pointer-events: none;
   }
 }
 
@@ -3684,6 +3847,9 @@ h2 {
 .swatch {
   width: 22px;
   height: 22px;
+  min-height: 0;
+  padding: 0;
+  flex-shrink: 0;
   border-radius: 50%;
   border: 2px solid transparent;
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.35);
@@ -3868,9 +4034,18 @@ h2 {
     overflow: hidden;
   }
 
+  /* 进入编辑器后隐藏全局导航，把高度让给内容；返回列表用「‹ 列表」 */
+  .shell.mobile-editor .sidebar {
+    display: none;
+  }
+
+  .shell.mobile-editor {
+    grid-template-rows: 1fr;
+  }
+
   .back {
     display: block;
-    padding: 12px 16px 0;
+    padding: max(12px, env(safe-area-inset-top)) 16px 0;
     color: var(--accent);
     font-size: 13px;
   }

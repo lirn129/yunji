@@ -37,7 +37,11 @@ function onKeydown(event: KeyboardEvent) {
 
 onMounted(() => {
   previous = document.activeElement as HTMLElement | null
-  const target = dialog.value?.querySelector<HTMLElement>('input, textarea, select') ?? dialog.value
+  // 触屏设备不自动聚焦输入框，否则一打开设置/成员弹窗就会弹出键盘
+  const coarse = window.matchMedia('(pointer: coarse)').matches
+  const target = coarse
+    ? dialog.value
+    : dialog.value?.querySelector<HTMLElement>('input, textarea, select') ?? dialog.value
   target?.focus()
   window.addEventListener('keydown', onKeydown, true)
 })

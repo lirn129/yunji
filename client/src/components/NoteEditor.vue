@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { open, save } from '@tauri-apps/plugin-dialog'
 import type { Attachment, ItemRow, ItemScope, NotePayload } from '../lib/types'
@@ -52,6 +52,28 @@ const showAcl = ref(false)
 const metaLine = ref('')
 const showHistory = ref(false)
 const showSheet = ref(false)
+const titleRef = ref<HTMLTextAreaElement | null>(null)
+
+/** 标题用 textarea 自动增高，手机上长标题可以换行而不是被截断。 */
+function resizeTitle() {
+  const element = titleRef.value
+  if (!element) return
+  element.style.height = 'auto'
+  element.style.height = `${element.scrollHeight}px`
+}
+
+function onTitleInput() {
+  scheduleSave()
+  resizeTitle()
+}
+
+function focusBody() {
+  const editor = document.querySelector<HTMLElement>('.milkdown .ProseMirror')
+  editor?.focus()
+}
+
+onMounted(resizeTitle)
+watch(() => draft.title, () => void nextTick(resizeTitle))
 
 const sheetActions = computed(() => [
   { key: 'pin', label: draft.pinned ? '取消置顶' : '置顶' },
@@ -362,12 +384,15 @@ onBeforeUnmount(() => {
       </template>
     </div>
 
-    <input
+    <textarea
+      ref="titleRef"
       v-model="draft.title"
       class="title"
+      rows="1"
       placeholder="无标题"
       :readonly="readOnly"
-      @input="scheduleSave"
+      @input="onTitleInput"
+      @keydown.enter.exact.prevent="focusBody"
       @beforeinput="blockEdit"
     />
     <p v-if="metaLine" class="meta-line">{{ metaLine }}</p>
@@ -812,6 +837,8 @@ onBeforeUnmount(() => {
 }
 
 .kind {
+  white-space: nowrap;
+  flex-shrink: 0;
   font-size: 10.5px;
   letter-spacing: 1.2px;
   font-weight: 650;
@@ -853,6 +880,27 @@ onBeforeUnmount(() => {
 
   .mobile-more {
     display: inline-flex;
+  }
+
+  /* 手机端「更多」固定在右上角，状态文字可以自然换行，避免挤压标题/分类 */
+  .bar {
+    position: relative;
+    flex-wrap: wrap;
+    padding-right: 46px;
+  }
+
+  .bar-actions {
+    position: absolute;
+    top: 0;
+    right: 0;
+    margin-left: 0;
+  }
+
+  .state,
+  .dirty,
+  .count {
+    white-space: nowrap;
+    font-size: 11px;
   }
 }
 
@@ -959,11 +1007,20 @@ onBeforeUnmount(() => {
   }
 
   .bar-actions {
-    width: 100%;
+    width: auto;
     margin-left: 0;
     justify-content: flex-end;
-    padding-top: 8px;
-    border-top: 1px dashed var(--border);
+    padding-top: 0;
+    border-top: none;
   }
+}
+
+.title {
+  display: block;
+  width: 100%;
+  resize: none;
+  overflow: hidden;
+  line-height: 1.25;
+  font-family: inherit;
 }
 </style>

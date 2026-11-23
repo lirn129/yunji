@@ -1129,7 +1129,13 @@ export const useSession = defineStore('session', {
         return
       }
       this.items = await invoke<ItemRow[]>('item_list', { orgId: this.currentOrgId })
-      if (this.items.length > 0 && !this.items.some((i) => i.item_id === this.selectedItemId)) {
+      // 手机/窄屏不自动选中第一条，否则一打开应用就进入编辑器，看不到列表
+      const compact = window.matchMedia('(max-width: 900px)').matches
+      if (
+        !compact &&
+        this.items.length > 0 &&
+        !this.items.some((i) => i.item_id === this.selectedItemId)
+      ) {
         this.selectedItemId = this.items[0].item_id
       }
       if (this.items.length === 0) this.selectedItemId = ''

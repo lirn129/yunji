@@ -9,7 +9,7 @@ import ItemPermissions from './ItemPermissions.vue'
 import ItemHistory from './ItemHistory.vue'
 import CommentPanel from './CommentPanel.vue'
 import ActionSheet from './ActionSheet.vue'
-import { EyeOff, GitMerge, Globe, History, KeyRound, Lock, MessageSquare, MoreHorizontal, Pin, ShieldCheck, Trash2, Unlock } from 'lucide-vue-next'
+import { CalendarClock, EyeOff, GitMerge, Globe, History, KeyRound, Lock, MessageSquare, MoreHorizontal, Pin, ShieldCheck, Trash2, Unlock } from 'lucide-vue-next'
 import PasswordMenu from './PasswordMenu.vue'
 import LockConfirm from './LockConfirm.vue'
 import ConflictDialog from './ConflictDialog.vue'
@@ -53,6 +53,35 @@ const showAcl = ref(false)
 const metaLine = ref('')
 const showHistory = ref(false)
 const showSheet = ref(false)
+/** 手机端每行待办的「截止/重复」默认收起，按需展开。 */
+const expandedMeta = ref<Record<string, boolean>>({})
+const titleRef = ref<HTMLTextAreaElement | null>(null)
+
+function resizeTitle() {
+  const element = titleRef.value
+  if (!element) return
+  element.style.height = 'auto'
+  element.style.height = `${element.scrollHeight}px`
+}
+
+function onTitleInput() {
+  scheduleSave()
+  resizeTitle()
+}
+
+function focusFirstTodo() {
+  document.querySelector<HTMLInputElement>('.todo-text')?.focus()
+}
+
+onMounted(resizeTitle)
+
+function metaVisible(entry: TodoEntry): boolean {
+  return Boolean(expandedMeta.value[entry.id]) || Boolean(entry.due) || normalizeRepeat(entry.repeat) !== 'none'
+}
+
+function toggleMeta(entry: TodoEntry) {
+  expandedMeta.value = { ...expandedMeta.value, [entry.id]: !expandedMeta.value[entry.id] }
+}
 
 const sheetActions = computed(() => [
   { key: 'pin', label: draft.pinned ? '取消置顶' : '置顶' },
@@ -204,7 +233,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="editor-shell">
     <header class="bar">
-      <span class="kind todo">待办</span>
+      <span class="kind">待办</span>
       <span class="state">{{ saved ? '已保存' : '编辑中…' }}</span>
       <span class="count">剩余 {{ remaining }} / {{ draft.items.length }}</span>
       <span v-if="hint" class="hint">{{ hint }}</span>
@@ -280,12 +309,15 @@ onBeforeUnmount(() => {
       </template>
     </div>
 
-    <input
+    <textarea
+      ref="titleRef"
       v-model="draft.title"
       class="title"
+      rows="1"
       placeholder="待办清单标题"
       :readonly="readOnly"
-      @input="scheduleSave"
+      @input="onTitleInput"
+      @keydown.enter.exact.prevent="focusFirstTodo"
       @beforeinput="blockEdit"
     />
 
@@ -305,12 +337,24 @@ onBeforeUnmount(() => {
           @input="scheduleSave"
           @beforeinput="blockEdit"
         />
-        <input v-model="entry.due" type="datetime-local" class="due" :disabled="readOnly" @change="scheduleSave" />
-        <select v-model="entry.repeat" class="repeat" :disabled="readOnly" @change="scheduleSave">
-          <option v-for="option in REPEAT_OPTIONS" :key="option.value" :value="option.value">
-            {{ option.label }}
-          </option>
-        </select>
+        <button
+          class="meta-toggle"
+          :class="{ on: metaVisible(entry) }"
+          title="截止时间与重复"
+          @click="toggleMeta(entry)"
+        >
+          <CalendarClock :size="15" />
+        </button>
+        <div v-show="metaVisible(entry)" class="todo-meta">
+          <span class="meta-label">截止</span>
+          <input v-model="entry.due" type="datetime-local" class="due" :disabled="readOnly" @change="scheduleSave" />
+          <span class="meta-label">重复</span>
+          <select v-model="entry.repeat" class="repeat" :disabled="readOnly" @change="scheduleSave">
+            <option v-for="option in REPEAT_OPTIONS" :key="option.value" :value="option.value">
+              {{ option.label }}
+            </option>
+          </select>
+        </div>
         <button class="remove" @click="removeItem(entry.id)">✕</button>
       </div>
       <button class="add" @click="addItem">＋ 添加一项</button>
@@ -518,9 +562,39 @@ onBeforeUnmount(() => {
 .todo {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 6px 10px;
   padding: 8px 6px;
   border-radius: 8px;
+}
+
+.meta-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+
+.meta-toggle.on {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.todo-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 26px;
+  flex-wrap: wrap;
+}
+
+.meta-label {
+  font-size: 11px;
+  color: var(--text-faint);
 }
 
 .todo:hover {
@@ -589,10 +663,17 @@ onBeforeUnmount(() => {
   color: var(--text-faint);
   opacity: 0;
   padding: 2px 6px;
+  flex-shrink: 0;
 }
 
 .todo:hover .remove {
   opacity: 1;
+}
+
+@media (hover: none) {
+  .remove {
+    opacity: 1;
+  }
 }
 
 .add {
@@ -621,6 +702,8 @@ onBeforeUnmount(() => {
 }
 
 .kind {
+  white-space: nowrap;
+  flex-shrink: 0;
   font-size: 10.5px;
   letter-spacing: 1.2px;
   font-weight: 650;
@@ -662,6 +745,77 @@ onBeforeUnmount(() => {
 
   .mobile-more {
     display: inline-flex;
+  }
+
+  /* 手机端「更多」固定在右上角，状态文字可以自然换行，避免挤压标题/分类 */
+  .bar {
+    position: relative;
+    flex-wrap: wrap;
+    padding-right: 46px;
+  }
+
+  .bar-actions {
+    position: absolute;
+    top: 0;
+    right: 0;
+    margin-left: 0;
+  }
+
+  .state,
+  .dirty,
+  .count {
+    white-space: nowrap;
+    font-size: 11px;
+  }
+
+  .todo {
+    display: grid;
+    grid-template-columns: 20px minmax(0, 1fr) 30px 30px;
+    grid-template-areas:
+      'check text toggle remove'
+      '.     meta meta   meta';
+    align-items: center;
+    gap: 4px 6px;
+    padding: 9px 2px;
+  }
+
+  .todo > input[type='checkbox'] {
+    grid-area: check;
+  }
+
+  .todo-text {
+    grid-area: text;
+    min-width: 0;
+  }
+
+  .meta-toggle {
+    grid-area: toggle;
+    width: 30px;
+    height: 30px;
+  }
+
+  .remove {
+    grid-area: remove;
+    opacity: 1;
+    font-size: 14px;
+  }
+
+  .todo-meta {
+    grid-area: meta;
+    grid-column: 2 / -1;
+    margin-left: 0;
+    gap: 4px 8px;
+  }
+
+  .todo-meta .due,
+  .todo-meta .repeat {
+    font-size: 12px;
+    min-height: 32px;
+    padding: 3px 7px;
+  }
+
+  .todo-meta .due {
+    min-width: 150px;
   }
 }
 
@@ -761,11 +915,20 @@ onBeforeUnmount(() => {
   }
 
   .bar-actions {
-    width: 100%;
+    width: auto;
     margin-left: 0;
     justify-content: flex-end;
-    padding-top: 8px;
-    border-top: 1px dashed var(--border);
+    padding-top: 0;
+    border-top: none;
   }
+}
+
+.title {
+  display: block;
+  width: 100%;
+  resize: none;
+  overflow: hidden;
+  line-height: 1.25;
+  font-family: inherit;
 }
 </style>
