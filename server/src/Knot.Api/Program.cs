@@ -102,7 +102,7 @@ app.UseAuthorization();
 app.MapGet("/healthz", async (KnotDbContext db) =>
 {
     var ok = await db.Database.CanConnectAsync();
-    return Results.Json(new { status = ok ? "ok" : "degraded", db = options.Provider, version = "0.2.1" },
+    return Results.Json(new { status = ok ? "ok" : "degraded", db = options.Provider, version = "0.2.2" },
         statusCode: ok ? 200 : 503);
 });
 
