@@ -4,10 +4,10 @@
 
 | 平台 | 产物 | 大小 | 说明 |
 |---|---|---|---|
-| macOS（通用） | `build/release/Knot_0.2.1_universal.dmg` | 15.7 MB | arm64 + x86_64，ad-hoc 签名 |
-| Windows x64 | `build/release/Knot_0.2.1_x64-setup.exe` | 8.8 MB | cargo-xwin 交叉编译 + NSIS（含 WebView2 引导） |
-| Debian/Ubuntu amd64 | `build/release/Knot_0.2.1_amd64.deb` | 9.4 MB | 在 Ubuntu 22.04 上原生构建 |
-| Android arm64 | `build/release/Knot_0.2.1_arm64.apk` | 26 MB | 已用自建 keystore 签名（versionCode 2001） |
+| macOS（通用） | `build/release/Knot_0.2.2_universal.dmg` | 15.7 MB | arm64 + x86_64，ad-hoc 签名 |
+| Windows x64 | `build/release/Knot_0.2.2_x64-setup.exe` | 8.8 MB | cargo-xwin 交叉编译 + NSIS（含 WebView2 引导） |
+| Debian/Ubuntu amd64 | `build/release/Knot_0.2.2_amd64.deb` | 9.4 MB | 在 Ubuntu 22.04 上原生构建 |
+| Android arm64 | `build/release/Knot_0.2.2_arm64.apk` | 26 MB | 已用自建 keystore 签名（versionCode 2002） |
 
 > Windows 安装包由 `makensis` 在 macOS 上交叉打包；Linux 包在 Ubuntu 22.04 上构建。
 
@@ -27,8 +27,8 @@ npm run tauri build -- --target universal-apple-darwin --bundles app,dmg
 - 正式分发需要 Apple Developer ID：
   ```bash
   codesign --deep --force --options runtime --sign "Developer ID Application: <名字> (<TEAMID>)" Knot.app
-  xcrun notarytool submit Knot_0.2.1_universal.dmg --apple-id ... --team-id ... --password ... --wait
-  xcrun stapler staple Knot_0.2.1_universal.dmg
+  xcrun notarytool submit Knot_0.2.2_universal.dmg --apple-id ... --team-id ... --password ... --wait
+  xcrun stapler staple Knot_0.2.2_universal.dmg
   ```
 
 ## Windows
