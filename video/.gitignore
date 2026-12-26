@@ -1,0 +1,9 @@
+# 渲染中间产物与预览帧
+build/
+__pycache__/
+*.pyc
+
+# 大体积、可再生的音频中间文件（bash src/build_all.sh 会重新生成）
+audio/bgm.wav
+audio/mix_raw.wav
+audio/mix_final.wav
