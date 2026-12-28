@@ -2,14 +2,24 @@
 
 ## 已产出的安装包
 
+### v0.3.0（云记）
+
 | 平台 | 产物 | 大小 | 说明 |
 |---|---|---|---|
-| macOS（通用） | `build/release/Knot_0.2.5_universal.dmg` | 15.7 MB | arm64 + x86_64，ad-hoc 签名 |
-| Windows x64 | `build/release/Knot_0.2.5_x64-setup.exe` | 8.8 MB | cargo-xwin 交叉编译 + NSIS（含 WebView2 引导） |
-| Debian/Ubuntu amd64 | `build/release/Knot_0.2.5_amd64.deb` | 9.4 MB | 在 Ubuntu 22.04 上原生构建 |
-| Android arm64 | `build/release/Knot_0.2.5_arm64.apk` | 26 MB | 已用自建 keystore 签名（versionCode 2005） |
+| Windows x64 | `Yunji_0.3.0_x64-setup.exe` | 5.8 MB | cargo-xwin 交叉编译 + NSIS（含 WebView2 引导） |
+| Debian/Ubuntu amd64 | `Yunji_0.3.0_amd64.deb` | 9.5 MB | 在 Debian 12 上原生构建 |
 
-> Windows 安装包由 `makensis` 在 macOS 上交叉打包；Linux 包在 Ubuntu 22.04 上构建。
+> 本版本安装包已上传到 Gitea Release `v0.3.0`（`lirn/yunji`）。
+> Windows 安装包由 `makensis` 在 Linux 上通过 `cargo-xwin` 交叉打包；Linux 包在 Debian 12 本机构建。
+
+### 历史版本（v0.2.5，Knot 品牌）
+
+| 平台 | 产物 | 大小 | 说明 |
+|---|---|---|---|
+| macOS（通用） | `Yunji_0.2.5_universal.dmg` | 15.7 MB | arm64 + x86_64，ad-hoc 签名 |
+| Windows x64 | `Yunji_0.2.5_x64-setup.exe` | 8.8 MB | cargo-xwin 交叉编译 + NSIS（含 WebView2 引导） |
+| Debian/Ubuntu amd64 | `Yunji_0.2.5_amd64.deb` | 9.4 MB | 在 Ubuntu 22.04 上原生构建 |
+| Android arm64 | `Yunji_0.2.5_arm64.apk` | 26 MB | 已用自建 keystore 签名（versionCode 2005） |
 
 ## macOS
 
@@ -23,12 +33,12 @@ npm run tauri build -- --target universal-apple-darwin --bundles app,dmg
 - 只打本机架构可省略 `--target`
 - 当前为 **ad-hoc 签名**（`Signature=adhoc`）。拷贝到其他 Mac 首次打开会被 Gatekeeper 拦截：
   - 右键 → 打开，或
-  - `xattr -dr com.apple.quarantine /Applications/Knot.app`
+  - `xattr -dr com.apple.quarantine /Applications/Yunji.app`
 - 正式分发需要 Apple Developer ID：
   ```bash
-  codesign --deep --force --options runtime --sign "Developer ID Application: <名字> (<TEAMID>)" Knot.app
-  xcrun notarytool submit Knot_0.2.5_universal.dmg --apple-id ... --team-id ... --password ... --wait
-  xcrun stapler staple Knot_0.2.5_universal.dmg
+  codesign --deep --force --options runtime --sign "Developer ID Application: <名字> (<TEAMID>)" Yunji.app
+  xcrun notarytool submit Yunji_0.2.5_universal.dmg --apple-id ... --team-id ... --password ... --wait
+  xcrun stapler staple Yunji_0.2.5_universal.dmg
   ```
 
 ## Windows
@@ -45,7 +55,7 @@ npm run tauri build -- --target x86_64-pc-windows-msvc --runner cargo-xwin --bun
 ```
 
 注意：
-- 构建出的 `knot.exe` 带 `com.apple.provenance` 扩展属性，直接交给 `makensis` 会 `std::bad_alloc`；
+- 构建出的 `yunji.exe` 带 `com.apple.provenance` 扩展属性，直接交给 `makensis` 会 `std::bad_alloc`；
   先 `cp` 到临时目录或 `xattr -c`。
 - Tauri 自带图标是 PNG 压缩帧的 ICO，部分自建 NSIS 会崩溃；用 32bpp BMP 帧的 ICO 更稳。
 - 已提交的 `scripts/build-windows.ps1` 仍适用于 Windows 原生打包。
@@ -98,7 +108,7 @@ npx tauri android build --apk --target aarch64 --ci            # 发布包（已
 - 使用方式：把 `keystore.properties` 复制为
   `client/src-tauri/gen/android/key.properties` 后直接构建
 - 证书 SHA-256：`32:B7:98:C1:60:2B:2C:FA:9F:F2:0E:56:E7:F8:F0:39:34:AD:7F:BC:4E:04:0E:46:22:22:99:60:07:3E:F7:D1`
-- 旧项目密钥（`knot-release.keystore`，CN=Knot）已停用；从 0.2.4 起换用全局密钥，
+- 旧项目密钥（`yunji-release.keystore`，CN=Yunji）已停用；从 0.2.4 起换用全局密钥，
   升级时必须先卸载旧版（签名不同无法覆盖安装）
 - **务必备份全局 keystore 与密码**；丢失后无法覆盖安装/更新已发布应用
 
@@ -107,10 +117,10 @@ npx tauri android build --apk --target aarch64 --ci            # 发布包（已
 ```bash
 adb install -r app-universal-release.apk
 adb reverse tcp:5099 tcp:5099      # 模拟器访问本机服务端（重启模拟器后需重跑）
-adb shell am start -n cc.limy.knot/cc.limy.knot.MainActivity
+adb shell am start -n cc.limy.yunji/cc.limy.yunji.MainActivity
 ```
 
-- debug 包名为 `cc.limy.knot.debug`，可与 release 共存
+- debug 包名为 `cc.limy.yunji.debug`，可与 release 共存
 - 真机联调时把服务端改为 Mac 局域网 IP，并让 API 监听 `0.0.0.0`
 - 网络请求由 Rust 发出，不受 Android 明文 HTTP 策略限制；正式环境仍建议 HTTPS
 - 需要 Google Play 时加 `--aab` 生成 AAB

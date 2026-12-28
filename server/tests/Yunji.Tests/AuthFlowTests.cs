@@ -1,0 +1,130 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Yunji.Core.Crypto;
+using Xunit;
+
+namespace Yunji.Tests;
+
+public class AuthFlowTests(ApiFactory factory) : IClassFixture<ApiFactory>
+{
+    [Fact]
+    public async Task Login_ThenMe_ReturnsAccount()
+    {
+        var identity = new TestIdentity { DeviceName = "MacBook Pro", Platform = "macos" };
+        var http = await identity.LoginAsync(factory);
+
+        var me = await http.GetAsync("/v1/me");
+        Assert.Equal(HttpStatusCode.OK, me.StatusCode);
+
+        using var doc = await me.ReadJsonAsync();
+        Assert.Equal(identity.AccountId, doc.RootElement.GetProperty("id").GetString());
+
+        var devices = doc.RootElement.GetProperty("devices");
+        Assert.Contains(devices.EnumerateArray(), d => d.GetProperty("id").GetString() == identity.DeviceId);
+    }
+
+    [Fact]
+    public async Task Rename_UpdatesDisplayName()
+    {
+        var identity = new TestIdentity();
+        var http = await identity.LoginAsync(factory);
+
+        var patch = await http.PatchAsJsonAsync("/v1/me", new { displayName = "狸猫" });
+        Assert.Equal(HttpStatusCode.OK, patch.StatusCode);
+
+        var me = await http.GetAsync("/v1/me");
+        using var doc = await me.ReadJsonAsync();
+        Assert.Equal("狸猫", doc.RootElement.GetProperty("displayName").GetString());
+    }
+
+    [Fact]
+    public async Task Verify_RejectsReplayedChallenge()
+    {
+        var identity = new TestIdentity();
+        var http = factory.Anonymous();
+
+        var challenge = await http.PostAsJsonAsync("/v1/auth/challenge", new { accountId = identity.AccountId });
+        using var doc = await challenge.ReadJsonAsync();
+        var challengeId = doc.RootElement.GetProperty("challengeId").GetString()!;
+        var nonce = Convert.FromBase64String(doc.RootElement.GetProperty("nonce").GetString()!);
+
+        object BuildVerify() => new
+        {
+            challengeId,
+            signature = Convert.ToBase64String(CryptoTests.Sign(identity.Keys.SignSeed, Signatures.AuthMessage(challengeId, nonce))),
+            deviceId = identity.DeviceId,
+            deviceName = "replay",
+            platform = "test",
+            publicKey = Convert.ToBase64String(identity.Keys.SignPublicKey),
+        };
+
+        var first = await http.PostAsJsonAsync("/v1/auth/verify", BuildVerify());
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+
+        var second = await http.PostAsJsonAsync("/v1/auth/verify", BuildVerify());
+        Assert.Equal(HttpStatusCode.Unauthorized, second.StatusCode);
+    }
+
+    [Fact]
+    public async Task Verify_RejectsBadSignature()
+    {
+        var identity = new TestIdentity();
+        var other = new TestIdentity();
+        var http = factory.Anonymous();
+
+        var challenge = await http.PostAsJsonAsync("/v1/auth/challenge", new { accountId = identity.AccountId });
+        using var doc = await challenge.ReadJsonAsync();
+        var challengeId = doc.RootElement.GetProperty("challengeId").GetString()!;
+        var nonce = Convert.FromBase64String(doc.RootElement.GetProperty("nonce").GetString()!);
+
+        var verify = await http.PostAsJsonAsync("/v1/auth/verify", new
+        {
+            challengeId,
+            signature = Convert.ToBase64String(CryptoTests.Sign(other.Keys.SignSeed, Signatures.AuthMessage(challengeId, nonce))),
+            deviceId = identity.DeviceId,
+            deviceName = "bad",
+            platform = "test",
+            publicKey = Convert.ToBase64String(identity.Keys.SignPublicKey),
+        });
+
+        Assert.Equal(HttpStatusCode.Unauthorized, verify.StatusCode);
+    }
+
+    [Fact]
+    public async Task Refresh_RotatesToken_AndRevokesOld()
+    {
+        var identity = new TestIdentity();
+        await identity.LoginAsync(factory);
+        var http = factory.Anonymous();
+
+        var refresh = await http.PostAsJsonAsync("/v1/auth/refresh", new { refreshToken = identity.RefreshToken });
+        Assert.Equal(HttpStatusCode.OK, refresh.StatusCode);
+        using var doc = await refresh.ReadJsonAsync();
+        var newToken = doc.RootElement.GetProperty("refreshToken").GetString();
+        Assert.NotEqual(identity.RefreshToken, newToken);
+
+        var replay = await http.PostAsJsonAsync("/v1/auth/refresh", new { refreshToken = identity.RefreshToken });
+        Assert.Equal(HttpStatusCode.Unauthorized, replay.StatusCode);
+    }
+
+    [Fact]
+    public async Task Healthz_ReportsOk()
+    {
+        var http = factory.Anonymous();
+        var health = await http.GetAsync("/healthz");
+        Assert.Equal(HttpStatusCode.OK, health.StatusCode);
+
+        using var doc = await health.ReadJsonAsync();
+        Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
+        Assert.Equal("sqlite", doc.RootElement.GetProperty("db").GetString());
+    }
+
+    [Fact]
+    public async Task Anonymous_CannotAccessProtectedRoutes()
+    {
+        var http = factory.Anonymous();
+        var response = await http.GetAsync("/v1/orgs");
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Subtitle data + SRT writer for the Knot project video.
+"""Subtitle data + SRT writer for the Yunji project video.
 
 Times are in seconds. Burned-in subtitles use the same cues and times;
 keyword highlighting is applied in render_video.py.
@@ -12,7 +12,7 @@ from pathlib import Path
 CUES = [
     (0.55, 2.05, "你有没有试过："),
     (2.05, 4.85, "待办记在电脑上，出门就忘了？"),
-    (5.40, 8.05, "我们做了 Knot 结记，"),
+    (5.40, 8.05, "我们做了云记，"),
     (8.05, 11.20, "一个跨端协作的加密记事和待办工具。"),
     (11.20, 14.20, "不用邮箱密码，一串身份串就是账号。"),
     (15.60, 17.20, "场景一，随手记。"),

@@ -1,7 +1,7 @@
 {
-  "name": "knot-client",
+  "name": "yunji-client",
   "private": true,
-  "version": "0.2.5",
+  "version": "0.3.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@milkdown/crepe": "^7.23.0",
+    "@milkdown/kit": "7.23.0",
     "@tauri-apps/api": "^2.12.5",
     "@tauri-apps/plugin-barcode-scanner": "^2.5.3",
     "@tauri-apps/plugin-dialog": "^2.8.4",

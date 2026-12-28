@@ -1,12 +1,12 @@
 import { invoke } from '@tauri-apps/api/core'
 
-const SERVER_KEY = 'knot.server'
-const TOKEN_KEY = 'knot.token'
-const REFRESH_KEY = 'knot.refresh'
-const DEVICE_KEY = 'knot.device'
+const SERVER_KEY = 'yunji.server'
+const TOKEN_KEY = 'yunji.token'
+const REFRESH_KEY = 'yunji.refresh'
+const DEVICE_KEY = 'yunji.device'
 
 export const DEFAULT_SERVER =
-  (import.meta.env.VITE_KNOT_DEFAULT_SERVER as string | undefined) ||
+  (import.meta.env.VITE_YUNJI_DEFAULT_SERVER as string | undefined) ||
   (import.meta.env.PROD ? 'http://211.159.162.130:8800' : 'http://127.0.0.1:5099')
 
 /** 允许用户省略协议，自动补 http://，并去掉尾部斜杠。 */

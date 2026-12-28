@@ -84,7 +84,7 @@ npm run tauri android build --apk
 `src-tauri/gen/android/app/src/main/AndroidManifest.xml` 的 `<application>` 上加
 `android:usesCleartextTraffic="true"`；生产环境请走 HTTPS。
 
-Tauri 还需要设置 `Knot__` 服务端地址：App 内「设置 → 服务端地址」填
+Tauri 还需要设置 `Yunji__` 服务端地址：App 内「设置 → 服务端地址」填
 `http://<局域网IP>:5099`。
 
 ## iOS
@@ -97,12 +97,12 @@ npm run tauri ios init
 npm run tauri ios build           # 或 ios dev 直连模拟器
 ```
 
-在 Xcode 中配置 Team、Bundle ID（`cc.limy.knot`）与签名，然后 Archive。
+在 Xcode 中配置 Team、Bundle ID（`cc.limy.yunji`）与签名，然后 Archive。
 
 ## 服务端发布
 
 ```bash
-dotnet publish server/src/Knot.Api -c Release -r linux-x64 --self-contained true \
+dotnet publish server/src/Yunji.Api -c Release -r linux-x64 --self-contained true \
   -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o build/linux-x64
 ```
 

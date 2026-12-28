@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate original BGM + SFX for the Knot project video (no third-party assets).
+"""Generate original BGM + SFX for the Yunji project video (no third-party assets).
 
 Pure Python (stdlib only) so it runs without numpy. Outputs 48 kHz stereo WAVs
 into ../audio/.

@@ -15,7 +15,7 @@ interface AppearancePrefs {
   density: Density
 }
 
-const KEY = 'knot.appearance'
+const KEY = 'yunji.appearance'
 
 function load(): AppearancePrefs {
   try {

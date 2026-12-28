@@ -1,8 +1,8 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "Knot",
-  "version": "0.2.5",
-  "identifier": "cc.limy.knot",
+  "productName": "Yunji",
+  "version": "0.3.0",
+  "identifier": "cc.limy.yunji",
   "build": {
     "frontendDist": "../dist",
     "devUrl": "http://localhost:5173",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Knot 结记",
+        "title": "云记",
         "width": 1120,
         "height": 760,
         "resizable": true,

@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Crepe } from '@milkdown/crepe'
+import { editorViewOptionsCtx } from '@milkdown/kit/core'
+import type { Slice } from '@milkdown/kit/prose/model'
 import { openUrl } from '@tauri-apps/plugin-opener'
+import { sliceToPlainText } from '../lib/plainText'
 import '@milkdown/crepe/theme/common/style.css'
 import '@milkdown/crepe/theme/frame.css'
 
@@ -71,6 +74,14 @@ onMounted(async () => {
         mode: 'block',
       },
     },
+  })
+
+  // 复制时写入剪贴板的纯文本按文档结构提取，避免带出 Markdown 标记
+  crepe.editor.config((ctx) => {
+    ctx.update(editorViewOptionsCtx, (prev) => ({
+      ...prev,
+      clipboardTextSerializer: (slice: Slice) => sliceToPlainText(slice),
+    }))
   })
 
   crepe.on((listener) => {

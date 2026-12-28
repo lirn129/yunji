@@ -18,9 +18,9 @@ const groups = [
   {
     title: '视图切换',
     items: [
-      { keys: ['mod', '1'], label: '我的待办' },
-      { keys: ['mod', '2'], label: '提醒中心' },
-      { keys: ['mod', '3'], label: '当前组织' },
+      { keys: ['mod', '1'], label: '记事' },
+      { keys: ['mod', '2'], label: '待办' },
+      { keys: ['mod', '3'], label: '提醒中心' },
     ],
   },
 ]

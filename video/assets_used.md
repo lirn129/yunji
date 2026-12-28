@@ -11,7 +11,7 @@
 | 录屏素材 | **未提供** | 列为缺项；不伪造录屏；核心操作以「真实前后截图 + 后期光标/波纹/发光/路径动效」呈现 |
 | logo 路径 | **未提供** | 使用仓库应用图标 `client/src-tauri/icons/icon.png`（512×512，暖橙底白色 K），已复制为 `assets/logo.png` 作为工程内品牌素材 |
 | 品牌色/风格 | **未填写** | 从 `client/src/style.css` 提取：主橙 `#E2621B`、深橙 `#C14F10`、浅橙 `#FDEEE3`、底色 `#F6F2EC`、墨色 `#211C16`；成片按要求用深色科技风承载 |
-| 项目名 / 定位 / 受众 | 未填写 | 从 `README.md` 与 `docs/ARCHITECTURE.md` 提取：Knot 结记，跨端、多用户、端到端加密的记事 + 待办平台；面向需要私密记录与团队协作的小团队 / 独立开发者 |
+| 项目名 / 定位 / 受众 | 未填写 | 从 `README.md` 与 `docs/ARCHITECTURE.md` 提取：云记，跨端、多用户、端到端加密的记事 + 待办平台；面向需要私密记录与团队协作的小团队 / 独立开发者 |
 | 仓库内图片 | `client/src-tauri/icons/*`（应用图标及平台图标）、`client/src/assets/hero.png`（Vite 模板占位图）、`client/src/assets/vite.svg`、`public/favicon.svg` | 仅采用 `icons/icon.png` 作为品牌 logo；其余为模板/平台图标，未使用 |
 | 仓库内视频 | 无 | — |
 
@@ -29,8 +29,8 @@
 ## 3. 现场截取的真实截图（脱敏后）
 
 **来源链路（真实运行，不是设计稿）**：
-1. 使用仓库已有发布包 `build/release/Knot_0.2.5_amd64.deb`，解包到临时目录运行真实客户端 `knot`（Tauri 2 + Vue 3 构建产物，版本 0.2.5）。
-2. 使用仓库已有服务端二进制 `build/linux-x64/Knot.Api`，以 **SQLite 单机档** 在 `127.0.0.1:5099` 启动临时后端（数据目录独立于真实数据）。
+1. 使用仓库已有发布包 `build/release/Yunji_0.2.5_amd64.deb`，解包到临时目录运行真实客户端 `yunji`（Tauri 2 + Vue 3 构建产物，版本 0.2.5）。
+2. 使用仓库已有服务端二进制 `build/linux-x64/Yunji.Api`，以 **SQLite 单机档** 在 `127.0.0.1:5099` 启动临时后端（数据目录独立于真实数据）。
 3. 使用全新 `XDG_DATA_HOME` 启动客户端，由界面现场生成**全新演示身份**，创建演示组织「产品工作室」，逐条录入演示笔记与待办。
 4. 用 X11 截图工具 `import -window` 按 1500×950 窗口统一分辨率截取，无任何真实账号、真实服务器地址、真实笔记、密码、邮箱、二维码、密钥或邀请串。
 
@@ -75,4 +75,4 @@
 - `docs/PACKAGING.md`：0.2.5 已产出安装包（macOS 通用 dmg、Windows x64 setup、Linux amd64 deb、Android arm64 APK）
 - `client/src/style.css`：品牌色与字体
 - `client/src/components/TodoEditor.vue`、`client/src/App.vue`、`client/src/stores/session.ts`：待办字段、分组逻辑、模拟点击坐标依据
-- `build/release/Knot_0.2.5_amd64.deb`、`build/linux-x64/Knot.Api`：现场截图所用真实程序
+- `build/release/Yunji_0.2.5_amd64.deb`、`build/linux-x64/Yunji.Api`：现场截图所用真实程序

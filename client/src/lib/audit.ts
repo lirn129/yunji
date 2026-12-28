@@ -146,7 +146,7 @@ export interface AuditHistory {
   chainNote: string
 }
 
-const headKey = (orgId: string, itemId: string) => `knot-audit-head:${serverUrl()}:${orgId}:${itemId}`
+const headKey = (orgId: string, itemId: string) => `yunji-audit-head:${serverUrl()}:${orgId}:${itemId}`
 
 /** 重算审计链，并与本机记住的链头比对，发现服务端删改历史。 */
 async function verifyChain(
@@ -160,7 +160,7 @@ async function verifyChain(
   let prevHash = ''
   let lastSeq = 0
   for (const [index, row] of chained.entries()) {
-    const canonical = `knot-audit-v1\n${org.org_id}\n${itemId}\n${row.seq}\n${row.prevHash}\n${row.id}\n${row.actorId}\n${row.deviceId}\n${row.createdAtMs}\n${row.ciphertext}`
+    const canonical = `yunji-audit-v1\n${org.org_id}\n${itemId}\n${row.seq}\n${row.prevHash}\n${row.id}\n${row.actorId}\n${row.deviceId}\n${row.createdAtMs}\n${row.ciphertext}`
     const hash = await invoke<string>('sha256_hex', { text: canonical })
     if (hash !== row.hash) return { ok: false, note: '审计记录内容与哈希不匹配，可能被改写' }
     if (index === 0) {

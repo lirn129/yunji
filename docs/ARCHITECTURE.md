@@ -1,4 +1,4 @@
-# Knot（结记）— 跨端多用户加密记事 / 待办平台
+# 云记— 跨端多用户加密记事 / 待办平台
 
 > 一行身份串即账号，一个邀请串即入组，服务端零知识。
 
@@ -59,7 +59,7 @@
 |---|---|---|
 | 桌面/移动壳 | Tauri 2 | 一套 Rust 核心覆盖 5 平台，安装包小 |
 | 前端 | Vue 3 + `<script setup>` + Pinia | 团队熟悉、生态成熟 |
-| 加解密位置 | Rust（`knot-crypto`） | 桌面移动同一实现，避免 JS 侧密钥泄漏到 DevTools |
+| 加解密位置 | Rust（`yunji-crypto`） | 桌面移动同一实现，避免 JS 侧密钥泄漏到 DevTools |
 | 本地库 | SQLite + SQLCipher | 离线优先；密钥存 OS Keychain/Keystore |
 | 服务端 | .NET 10 LTS Minimal API | 长支持、性能好、部署到 80 服务器简单 |
 | 主库 | PostgreSQL | 多用户并发、备份、迁移 |
@@ -89,10 +89,10 @@ push(item)   -> If-Match: <本地 rev>  →  200 {rev'} | 409 {current}
 ```
 docs/                 架构 / 密码学 / API / 数据模型
 server/
-  src/Knot.Api/       Minimal API 端点
-  src/Knot.Core/      领域模型与接口
-  src/Knot.Data/      EF Core DbContext / 迁移
-  tests/Knot.Tests/   xUnit（含密码学跨实现测试向量）
+  src/Yunji.Api/       Minimal API 端点
+  src/Yunji.Core/      领域模型与接口
+  src/Yunji.Data/      EF Core DbContext / 迁移
+  tests/Yunji.Tests/   xUnit（含密码学跨实现测试向量）
 client/
   src/                Vue 应用
   src-tauri/          Rust core（crypto / vault / sync）

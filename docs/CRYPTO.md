@@ -1,28 +1,28 @@
-# 密码学设计（Knot v1）
+# 密码学设计（Yunji v1）
 
-> 所有算法均为标准原语，Rust(`knot-crypto`) 与 .NET 侧共享同一套测试向量。
+> 所有算法均为标准原语，Rust(`yunji-crypto`) 与 .NET 侧共享同一套测试向量。
 > 前缀约定：所有 HKDF 均为 HKDF-SHA256，`salt = 空`，`info` 为 UTF-8 常量。
 
 ## 1. 根种子与身份串
 
 ```
 seed            = 32 bytes  (CSPRNG)
-identity_string = "knot1" + Base58( 0x01 || seed || CRC32(seed) )
+identity_string = "yunji1" + Base58( 0x01 || seed || CRC32(seed) )
 ```
 
 - Base58 = Bitcoin 字母表（去除 0 O I l）
 - 总长约 55 字符；`0x01` 为版本字节，便于未来升级（0x02 引入 Argon2 包裹）
 - 身份串 **既是登录凭据也是恢复码**：任何设备输入即重建全部密钥
-- UI 建议分 5 组展示（`knot1 xxxx xxxx ...`），复制时去掉空格
+- UI 建议分 5 组展示（`yunji1 xxxx xxxx ...`），复制时去掉空格
 
 **派生（域分离，避免签名密钥被复用为加密密钥）**
 
 ```
 prk       = HKDF-Extract(salt="", ikm=seed)
-sign_seed = HKDF-Expand(prk, "knot/sign/ed25519/v1", 32)   -> Ed25519 种子
-enc_seed  = HKDF-Expand(prk, "knot/enc/x25519/v1",  32)   -> X25519 私钥（内部 clamp）
-vault_key = HKDF-Expand(prk, "knot/vault/v1",       32)   -> 本地库主密钥
-personal  = HKDF-Expand(prk, "knot/personal/v1",    32)   -> 「仅自己可见」条目与归档密钥
+sign_seed = HKDF-Expand(prk, "yunji/sign/ed25519/v1", 32)   -> Ed25519 种子
+enc_seed  = HKDF-Expand(prk, "yunji/enc/x25519/v1",  32)   -> X25519 私钥（内部 clamp）
+vault_key = HKDF-Expand(prk, "yunji/vault/v1",       32)   -> 本地库主密钥
+personal  = HKDF-Expand(prk, "yunji/personal/v1",    32)   -> 「仅自己可见」条目与归档密钥
 
 sign_pk   = Ed25519-PublicKey(sign_seed)          (32B)
 enc_pk    = X25519-PublicKey(enc_seed)            (32B)
@@ -36,7 +36,7 @@ enc_pk    = X25519-PublicKey(enc_seed)            (32B)
 ```
 OMK      = 32 bytes random        组织主密钥，永不离开客户端明文内存
 keyver   = uint32                 密钥版本，轮换时 +1
-subkey(tag) = HKDF-Expand(OMK, "knot/org/" + tag + "/v1", 32)
+subkey(tag) = HKDF-Expand(OMK, "yunji/org/" + tag + "/v1", 32)
 ```
 
 - `subkey("wrap")` → 包裹条目密钥
@@ -45,9 +45,9 @@ subkey(tag) = HKDF-Expand(OMK, "knot/org/" + tag + "/v1", 32)
 ## 3. 邀请串（直通模式）
 
 ```
-invite_string = "kni1." + Base58(org_id(16)) + "." + Base58(secret(16)) + "." + Base58(blob)
+invite_string = "yji1." + Base58(org_id(16)) + "." + Base58(secret(16)) + "." + Base58(blob)
 blob = AES-256-GCM(
-         key   = HKDF-Expand(secret, "knot/invite/v1", 32),
+         key   = HKDF-Expand(secret, "yunji/invite/v1", 32),
          nonce = 12B random,
          aad   = org_id,
          pt    = org_id(16) || OMK(32) || keyver(4) || expires_at(8) || invite_id(16)
@@ -64,7 +64,7 @@ blob = AES-256-GCM(
 **可见范围**
 
 - `scope = org`：用 OMK 派生的 wrap key 包裹，组织成员均可解
-- `scope = private`：用 `personal` 密钥（同样经 `knot/org/wrap/v1` 派生）包裹，
+- `scope = private`：用 `personal` 密钥（同样经 `yunji/org/wrap/v1` 派生）包裹，
   其他成员即使拿到密文也无法解开；同步仍走服务端，便于自己多设备
 - 解密时先试组织密钥，失败再试个人密钥；两者都失败说明无权查看
 
@@ -89,7 +89,7 @@ payload      = AES-256-GCM(item_key,
 ```
 KEK        = Argon2id(password, salt(16), m=64MiB, t=3, p=1)
 wrapped_key = 0x02 || salt(16) || AES-256-GCM(KEK, aad=item_id, pt=item_key)
-本地 payload = "p2:" + b64(AES-256-GCM(item_key, aad="knot-locked:"+item_id, pt=JSON))
+本地 payload = "p2:" + b64(AES-256-GCM(item_key, aad="yunji-locked:"+item_id, pt=JSON))
 拉取缓存     = "r2:" + b64(nonce) + ":" + b64(ciphertext)   // 远端密文，解锁前不解
 ```
 
@@ -119,7 +119,7 @@ wrapped_key = 0x02 || salt(16) || AES-256-GCM(KEK, aad=item_id, pt=item_key)
 ## 6. 审计记录
 
 ```
-audit_ciphertext = AES-256-GCM(HKDF(root, "knot/audit/v1"), aad = item_id)
+audit_ciphertext = AES-256-GCM(HKDF(root, "yunji/audit/v1"), aad = item_id)
 root = OMK（组织条目）| personal（私有条目）
 ```
 
@@ -132,7 +132,7 @@ root = OMK（组织条目）| personal（私有条目）
 每条审计记录带条目内序号 `seq`、前一条哈希 `prev_hash` 与本条哈希 `hash`：
 
 ```
-canonical = "knot-audit-v1\n{org_id}\n{item_id}\n{seq}\n{prev_hash}\n{id}\n{actor_id}\n{device_id}\n{created_at_ms}\n{ciphertext_b64}"
+canonical = "yunji-audit-v1\n{org_id}\n{item_id}\n{seq}\n{prev_hash}\n{id}\n{actor_id}\n{device_id}\n{created_at_ms}\n{ciphertext_b64}"
 hash = lowercase_hex(SHA-256(canonical))
 ```
 
@@ -144,7 +144,7 @@ hash = lowercase_hex(SHA-256(canonical))
 ## 6.1 评论
 
 ```
-comment_ciphertext = AES-256-GCM(HKDF(root, "knot/comment/v1"), aad = item_id)
+comment_ciphertext = AES-256-GCM(HKDF(root, "yunji/comment/v1"), aad = item_id)
 root = OMK（组织条目）| personal（私有条目）
 ```
 
@@ -152,11 +152,11 @@ root = OMK（组织条目）| personal（私有条目）
 - 服务端只存密文、作者、设备与时间；删除评论会清空密文只留占位
 - 动态流会把评论与审计一起返回，客户端按 `kind` 选择 `open_comment` / `open_audit`
 
-## 7. 可移植组织备份（.knotorg）
+## 7. 可移植组织备份（.yunjiorg）
 
 ```
-文件 = "KNOTORG1\n" + base64(blob)
-blob = 0x01 || salt(16) || AES-256-GCM(Argon2id(备份密码, salt), aad="knot-backup")
+文件 = "YUNJIORG1\n" + base64(blob)
+blob = 0x01 || salt(16) || AES-256-GCM(Argon2id(备份密码, salt), aad="yunji-backup")
 pt   = JSON{ org, items[], attachments[] }
 ```
 
@@ -168,11 +168,11 @@ pt   = JSON{ org, items[], attachments[] }
 - 恢复不保留：原始作者、创建/修改时间、条目权限规则、修改历史、成员关系；
   恢复后所有内容归属恢复者，新组织按默认权限（成员可读可改、创建者/管理员可删）
 
-## 8. 归档格式（.knotbak）
+## 8. 归档格式（.yunjibak）
 
 ```
-文件内容 = "KNOTBAK1\n" + JSON{ orgId, sealed } + "\n"
-sealed   = AES-256-GCM(HKDF(personal, "knot/archive/v1"), aad = orgId,
+文件内容 = "YUNJIBAK1\n" + JSON{ orgId, sealed } + "\n"
+sealed   = AES-256-GCM(HKDF(personal, "yunji/archive/v1"), aad = orgId,
                         pt = JSON{ org, items[], attachments[] })
 ```
 
@@ -184,7 +184,7 @@ sealed   = AES-256-GCM(HKDF(personal, "knot/archive/v1"), aad = orgId,
 
 ```
 selfbox = eph_pk(32) || nonce(12) || AES-256-GCM(
-              key = HKDF(DH(eph_sk, enc_pk), "knot/selfbox/v1"),
+              key = HKDF(DH(eph_sk, enc_pk), "yunji/selfbox/v1"),
               aad = org_id, pt = OMK(32))
 ```
 
@@ -217,7 +217,7 @@ selfbox = eph_pk(32) || nonce(12) || AES-256-GCM(
 ### 身份轮换（身份串泄露应急）
 
 ```
-message = "knot-identity-v1\n{old_account_id}\n{new_account_id}"
+message = "yunji-identity-v1\n{old_account_id}\n{new_account_id}"
 proof   = Ed25519_sign(new_identity_seed, message)
 ```
 
@@ -230,14 +230,14 @@ proof   = Ed25519_sign(new_identity_seed, message)
 ## 11. 令牌
 
 ```
-JWT HS256(server_secret)  claims: { sub: <account_id>, dev: <device_id>, org: null, iat, exp, iss:"knot" }
+JWT HS256(server_secret)  claims: { sub: <account_id>, dev: <device_id>, org: null, iat, exp, iss:"yunji" }
 access  24h
 refresh 30d（绑定 device_id，可撤销）
 ```
 
 ## 12. 测试向量
 
-已落盘为 `docs/test-vectors.json`（由 `server/tools/Knot.Vectors` 生成），Rust 侧 `crypto::tests::parity_with_server_vectors` 断言逐字节一致。覆盖：
+已落盘为 `docs/test-vectors.json`（由 `server/tools/Yunji.Vectors` 生成），Rust 侧 `crypto::tests::parity_with_server_vectors` 断言逐字节一致。覆盖：
 
 1. `seed = 00..1f` → identity_string、sign_pk、enc_pk、account_id
 2. HKDF 各 info 输出

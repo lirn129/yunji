@@ -28,7 +28,7 @@ async function download() {
   if (!qr.value) return
   const target = await save({
     title: '保存身份二维码',
-    defaultPath: 'knot-identity.png',
+    defaultPath: 'yunji-identity.png',
     filters: [{ name: 'PNG', extensions: ['png'] }],
   })
   if (!target) return

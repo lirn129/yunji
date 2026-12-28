@@ -37,7 +37,7 @@
 { "challengeId": "uuid", "deviceId": "uuid", "deviceName": "MacBook",
   "platform": "macos", "signature": "base64(64B)", "publicKey": "base64(32B)" }
 ```
-签名原文：`"knot-auth-v1\n" + challengeId + "\n" + base64(nonce)`
+签名原文：`"yunji-auth-v1\n" + challengeId + "\n" + base64(nonce)`
 
 → `200 { "accessToken": "...", "refreshToken": "...", "expiresIn": 86400,
         "account": { "id": "...", "displayName": null } }`
@@ -61,7 +61,7 @@
 
 ### POST /orgs
 ```json
-{ "name": "家庭", "omkProof": "base64(32B)" }   // omkProof = HMAC-SHA256(OMK, "knot-org-name") 仅用于校验串完整性
+{ "name": "家庭", "omkProof": "base64(32B)" }   // omkProof = HMAC-SHA256(OMK, "yunji-org-name") 仅用于校验串完整性
 ```
 → `201 { "id", "name", "role": "owner", "memberCount": 1, "createdAt" }`
 > 组织名明文（非敏感），便于邀请前展示；如需隐藏可改用 `nameEnc`（M6）。
@@ -112,7 +112,7 @@
 { "newAccountId": "<base58>", "newSignPublicKey": "base64(32B)",
   "newEncPublicKey": "base64(32B)", "proof": "base64(Ed25519)" }
 ```
-- `proof` 对 `"knot-identity-v1\n{old}\n{new}"` 签名，证明持有新身份
+- `proof` 对 `"yunji-identity-v1\n{old}\n{new}"` 签名，证明持有新身份
 - 迁移成员关系（含所有权）、条目级授权；删除旧密钥环、撤销旧刷新令牌与设备；旧账号停用
 - 旧身份之后的登录返回 `403`；旧 access token 虽未过期，但已无组织成员关系
 
@@ -135,7 +135,7 @@
 ```
 → `201 { inviteId, label, maxUses, uses, expiresAt, revoked }`
 
-> 流程：客户端本地生成 `secret(16B)` 与 `blob`（内含 OMK）→ 只把 `secretHash/inviteId/策略` 上传 → 展示给用户的完整串 `kni1.<orgB58>.<secretB58>.<blobB58>` 由客户端拼装。服务端永远拿不到 secret 明文，更拿不到 OMK。
+> 流程：客户端本地生成 `secret(16B)` 与 `blob`（内含 OMK）→ 只把 `secretHash/inviteId/策略` 上传 → 展示给用户的完整串 `yji1.<orgB58>.<secretB58>.<blobB58>` 由客户端拼装。服务端永远拿不到 secret 明文，更拿不到 OMK。
 
 ### GET /orgs/{orgId}/invites
 → `[{ inviteId, label, expiresAt, maxUses, uses, revoked, createdAt }]`
@@ -275,7 +275,7 @@ MVP 用 SSE（比 SignalR 依赖少，移动端省电）；断线重连后走 `/
 ```json
 { "id": "uuid", "ciphertext": "base64" }
 ```
-→ `201`；评论正文由客户端用 `HKDF(root, "knot/comment/v1")` 加密，AAD = item_id。
+→ `201`；评论正文由客户端用 `HKDF(root, "yunji/comment/v1")` 加密，AAD = item_id。
 
 ### DELETE /orgs/{orgId}/items/{itemId}/comments/{commentId}
 → `204`。作者可删自己的评论，管理员/创建者可删任意；软删除后 `ciphertext` 置空。

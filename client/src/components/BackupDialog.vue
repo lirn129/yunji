@@ -107,7 +107,7 @@ async function runImport() {
 
       <template v-else>
         <p class="tip">
-          选择一个 <code>.knotorg</code> 备份文件，输入备份时设置的密码。
+          选择一个 <code>.yunjiorg</code> 备份文件，输入备份时设置的密码。
           恢复会新建一个组织（当前账号成为创建者），不会影响已有组织。
           恢复后的条目默认「所有成员可读可改」，如需限制请在恢复后重新设置权限。
         </p>

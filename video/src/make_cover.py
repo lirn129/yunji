@@ -23,7 +23,7 @@ def main() -> None:
     # top-left brand
     rv.draw_logo(base, 150, 118, 88, glow=0.35, glow_color=(255, 120, 50, 150))
     d = ImageDraw.Draw(base, "RGBA")
-    d.text((212, 84), "Knot 结记", font=rv.F(46, "black"), fill=(255, 246, 236, 255), anchor="la")
+    d.text((212, 84), "云记", font=rv.F(46, "black"), fill=(255, 246, 236, 255), anchor="la")
     d.text((214, 142), "跨端加密记事 + 待办", font=rv.F(23, "regular"), fill=(174, 189, 211, 255), anchor="la")
 
     # headline
@@ -31,7 +31,7 @@ def main() -> None:
     d.text((84, 344), "出门就", font=rv.F(112, "black"), fill=(250, 246, 240, 255), anchor="la")
     d.text((430, 338), "忘了？", font=rv.F(118, "black"), fill=(255, 138, 61, 255), anchor="la")
     d.rounded_rectangle((92, 500, 242, 508), radius=4, fill=(255, 138, 61, 235))
-    d.text((92, 538), "我们做了 Knot 结记：一串身份串就是账号，", font=rv.F(33, "medium"), fill=(224, 233, 246, 255), anchor="la")
+    d.text((92, 538), "我们做了云记：一串身份串就是账号，", font=rv.F(33, "medium"), fill=(224, 233, 246, 255), anchor="la")
     d.text((92, 588), "端到端加密的记事 + 待办工具。", font=rv.F(33, "medium"), fill=(224, 233, 246, 255), anchor="la")
 
     # feature chips
@@ -65,7 +65,7 @@ def main() -> None:
     # title bar dots
     for i, col in enumerate(((255, 95, 86, 235), (255, 189, 46, 235), (39, 201, 99, 235))):
         wd.ellipse((60 + i * 22, 56, 72 + i * 22, 68), fill=col)
-    wd.text((150, 62), "Knot 结记 · 真实界面", font=rv.F(17, "regular"), fill=(166, 180, 203, 255), anchor="lm")
+    wd.text((150, 62), "云记 · 真实界面", font=rv.F(17, "regular"), fill=(166, 180, 203, 255), anchor="lm")
     wd.rounded_rectangle((40 + win_w - 144, 50, 40 + win_w - 18, 74), radius=12, fill=(255, 138, 61, 34),
                          outline=(255, 146, 82, 160), width=1)
     wd.text((40 + win_w - 81, 62), "真实截图", font=rv.F(15, "bold"), fill=(255, 190, 132, 255), anchor="mm")

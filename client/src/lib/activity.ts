@@ -20,7 +20,7 @@ export interface DecryptedActivity {
   mentionsMe: boolean
 }
 
-const lastSeenKey = () => `knot-feed-last-seen:${serverUrl()}`
+const lastSeenKey = () => `yunji-feed-last-seen:${serverUrl()}`
 
 export function feedLastSeen(): number {
   const raw = localStorage.getItem(lastSeenKey())

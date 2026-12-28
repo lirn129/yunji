@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-command rebuild of the Knot 90s project explainer.
+# One-command rebuild of the Yunji 90s project explainer.
 # Requirements: ffmpeg/ffprobe, Python 3.11 + Pillow (video venv), Noto Sans CJK SC,
 # DejaVu Sans Mono, edge-tts + network (only if narration mp3 files are missing).
 set -euo pipefail

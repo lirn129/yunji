@@ -1,7 +1,7 @@
-//! Knot 密码学核心（与 server/src/Knot.Core 保持逐字节一致）。
+//! Yunji 密码学核心（与 server/src/Yunji.Core 保持逐字节一致）。
 //!
-//! 身份串：knot1 + Base58(0x01 || seed(32) || CRC32(seed).to_be_bytes())
-//! 派生：HKDF-SHA256(seed, info="knot/sign/ed25519/v1" | "knot/enc/x25519/v1" | "knot/vault/v1")
+//! 身份串：yunji1 + Base58(0x01 || seed(32) || CRC32(seed).to_be_bytes())
+//! 派生：HKDF-SHA256(seed, info="yunji/sign/ed25519/v1" | "yunji/enc/x25519/v1" | "yunji/vault/v1")
 //! 条目：AES-256-GCM(item_key)，item_key 由 OMK 派生的 wrap key 包裹。
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
@@ -13,8 +13,8 @@ use rand::RngCore;
 use sha2::Sha256;
 use x25519_dalek::{PublicKey as XPublicKey, StaticSecret};
 
-pub const IDENTITY_PREFIX: &str = "knot1";
-pub const INVITE_PREFIX: &str = "kni1";
+pub const IDENTITY_PREFIX: &str = "yunji1";
+pub const INVITE_PREFIX: &str = "yji1";
 const SEED_LEN: usize = 32;
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -112,10 +112,10 @@ impl Keys {
 }
 
 pub fn derive(seed: [u8; 32]) -> Result<Keys, String> {
-    let sign_seed = hkdf32(&seed, "knot/sign/ed25519/v1")?;
-    let enc_secret = hkdf32(&seed, "knot/enc/x25519/v1")?;
-    let vault_key = hkdf32(&seed, "knot/vault/v1")?;
-    let personal_key = hkdf32(&seed, "knot/personal/v1")?;
+    let sign_seed = hkdf32(&seed, "yunji/sign/ed25519/v1")?;
+    let enc_secret = hkdf32(&seed, "yunji/enc/x25519/v1")?;
+    let vault_key = hkdf32(&seed, "yunji/vault/v1")?;
+    let personal_key = hkdf32(&seed, "yunji/personal/v1")?;
 
     let signing = SigningKey::from_bytes(&sign_seed);
     let sign_public = signing.verifying_key().to_bytes();
@@ -150,7 +150,7 @@ pub fn decode_identity(input: &str) -> Result<[u8; 32], String> {
     let text = normalize_identity(input);
     let body = text
         .strip_prefix(IDENTITY_PREFIX)
-        .ok_or_else(|| "身份串必须以 knot1 开头".to_string())?;
+        .ok_or_else(|| "身份串必须以 yunji1 开头".to_string())?;
     let payload = bs58::decode(body).into_vec().map_err(|e| format!("身份串不是合法 Base58: {e}"))?;
     if payload.len() != 1 + SEED_LEN + 4 {
         return Err("身份串长度不正确".into());
@@ -177,9 +177,9 @@ pub fn identity_info(keys: &Keys, identity: String) -> IdentityInfo {
     }
 }
 
-/// 登录签名原文：knot-auth-v1\n{challengeId}\n{base64(nonce)}
+/// 登录签名原文：yunji-auth-v1\n{challengeId}\n{base64(nonce)}
 pub fn sign_auth(keys: &Keys, challenge_id: &str, nonce_b64: &str) -> String {
-    let message = format!("knot-auth-v1\n{challenge_id}\n{nonce_b64}");
+    let message = format!("yunji-auth-v1\n{challenge_id}\n{nonce_b64}");
     let signing = SigningKey::from_bytes(&keys.sign_seed);
     b64_encode(&signing.sign(message.as_bytes()).to_bytes())
 }
@@ -215,7 +215,7 @@ pub fn create_invite(
     }
 
     let secret = random_bytes::<16>();
-    let key = hkdf32(&secret, "knot/invite/v1")?;
+    let key = hkdf32(&secret, "yunji/invite/v1")?;
 
     let mut plaintext = Vec::with_capacity(76);
     plaintext.extend_from_slice(&org);
@@ -259,7 +259,7 @@ pub fn parse_invite(invite_string: &str) -> Result<InviteInfo, String> {
     let secret = bs58::decode(parts[2]).into_vec().map_err(|_| "邀请串密钥段损坏".to_string())?;
     let blob = bs58::decode(parts[3]).into_vec().map_err(|_| "邀请串数据段损坏".to_string())?;
 
-    let key = hkdf32(&secret, "knot/invite/v1")?;
+    let key = hkdf32(&secret, "yunji/invite/v1")?;
     let plaintext = aes_decrypt(&key, &blob, &org)?;
     if plaintext.len() != 76 {
         return Err("邀请数据长度不正确".into());
@@ -286,7 +286,7 @@ pub fn parse_invite(invite_string: &str) -> Result<InviteInfo, String> {
 
 pub fn seal_item(omk_b64: &str, item_id: &str, item_type: &str, plaintext: &[u8]) -> Result<SealedItem, String> {
     let omk = b64_decode(omk_b64)?;
-    let wrap_key = hkdf32(&omk, "knot/org/wrap/v1")?;
+    let wrap_key = hkdf32(&omk, "yunji/org/wrap/v1")?;
     let item_key = random_bytes::<32>();
 
     let aad = item_aad(item_id, item_type);
@@ -309,7 +309,7 @@ pub fn open_item(
     ciphertext_b64: &str,
 ) -> Result<String, String> {
     let omk = b64_decode(omk_b64)?;
-    let wrap_key = hkdf32(&omk, "knot/org/wrap/v1")?;
+    let wrap_key = hkdf32(&omk, "yunji/org/wrap/v1")?;
     let wrapped = b64_decode(wrapped_key_b64)?;
     let nonce = b64_decode(nonce_b64)?;
     let ciphertext = b64_decode(ciphertext_b64)?;
@@ -327,9 +327,9 @@ pub fn open_item(
 
 // -------------------------------------------------------------------- vault
 
-/// 组织子密钥：hkdf(OMK, "knot/org/{tag}/v1")
+/// 组织子密钥：hkdf(OMK, "yunji/org/{tag}/v1")
 pub fn subkey(omk: &[u8], tag: &str) -> Result<[u8; 32], String> {
-    hkdf32(omk, &format!("knot/org/{tag}/v1"))
+    hkdf32(omk, &format!("yunji/org/{tag}/v1"))
 }
 
 /// 附件加密：key = subkey("blob")，AAD = blob_id。
@@ -347,11 +347,11 @@ pub fn open_blob(omk_b64: &str, blob_id: &str, sealed: &[u8]) -> Result<Vec<u8>,
 
 /// 本地库字段加密（vault key 派生自体身份串）。
 pub fn seal_local(vault_key: &[u8], plaintext: &[u8]) -> Result<String, String> {
-    Ok(b64_encode(&aes_encrypt(vault_key, plaintext, b"knot-local")?))
+    Ok(b64_encode(&aes_encrypt(vault_key, plaintext, b"yunji-local")?))
 }
 
 pub fn open_local(vault_key: &[u8], sealed: &str) -> Result<Vec<u8>, String> {
-    aes_decrypt(vault_key, &b64_decode(sealed)?, b"knot-local")
+    aes_decrypt(vault_key, &b64_decode(sealed)?, b"yunji-local")
 }
 
 pub fn random_key_b64() -> String {
@@ -408,7 +408,7 @@ mod tests {
         let invite_id = uuid::Uuid::new_v4().to_string();
 
         let inv = create_invite(&org_id, &omk, &invite_id, 3, 1_795_000_000).unwrap();
-        assert!(inv.invite_string.starts_with("kni1."));
+        assert!(inv.invite_string.starts_with("yji1."));
 
         let parsed = parse_invite(&inv.invite_string).unwrap();
         assert_eq!(parsed.org_id, org_id);
@@ -474,7 +474,7 @@ pub fn seal_to(recipient_pk: &[u8], plaintext: &[u8], aad: &[u8]) -> Result<Vec<
     let ephemeral = StaticSecret::from(random_bytes::<32>());
     let ephemeral_pk = XPublicKey::from(&ephemeral);
     let shared = ephemeral.diffie_hellman(&XPublicKey::from(pk));
-    let key = hkdf32(shared.as_bytes(), "knot/selfbox/v1")?;
+    let key = hkdf32(shared.as_bytes(), "yunji/selfbox/v1")?;
     let sealed = aes_encrypt(&key, plaintext, aad)?;
 
     let mut out = Vec::with_capacity(32 + sealed.len());
@@ -491,7 +491,7 @@ pub fn open_from(enc_secret: &[u8; 32], data: &[u8], aad: &[u8]) -> Result<Vec<u
     let ephemeral_pk = XPublicKey::from(pk);
     let secret = StaticSecret::from(*enc_secret);
     let shared = secret.diffie_hellman(&ephemeral_pk);
-    let key = hkdf32(shared.as_bytes(), "knot/selfbox/v1")?;
+    let key = hkdf32(shared.as_bytes(), "yunji/selfbox/v1")?;
     aes_decrypt(&key, &data[32..], aad)
 }
 
@@ -580,14 +580,14 @@ pub fn is_locked_wrap(wrap: &[u8]) -> bool {
 
 /// 本地锁定载荷：p2 = 用条目密钥加密；r2 = 直接缓存的远端密文
 pub fn seal_locked(item_key: &[u8; 32], item_id: &str, plaintext: &[u8]) -> Result<String, String> {
-    let aad = format!("knot-locked:{item_id}");
+    let aad = format!("yunji-locked:{item_id}");
     let sealed = aes_encrypt(item_key, plaintext, aad.as_bytes())?;
     Ok(format!("p2:{}", b64_encode(&sealed)))
 }
 
 pub fn open_locked(item_key: &[u8; 32], item_id: &str, item_type: &str, payload: &str) -> Result<Vec<u8>, String> {
     if let Some(rest) = payload.strip_prefix("p2:") {
-        let aad = format!("knot-locked:{item_id}");
+        let aad = format!("yunji-locked:{item_id}");
         return aes_decrypt(item_key, &b64_decode(rest)?, aad.as_bytes());
     }
     if let Some(rest) = payload.strip_prefix("r2:") {
@@ -601,29 +601,29 @@ pub fn open_locked(item_key: &[u8; 32], item_id: &str, item_type: &str, payload:
 
 // ------------------------------------------------------------------- audit
 
-/// 审计记录：HKDF(root, "knot/audit/v1")，AAD = item_id。
+/// 审计记录：HKDF(root, "yunji/audit/v1")，AAD = item_id。
 pub fn seal_audit(root_b64: &str, item_id: &str, text: &[u8]) -> Result<Vec<u8>, String> {
     let root = b64_decode(root_b64)?;
-    let key = hkdf32(&root, "knot/audit/v1")?;
+    let key = hkdf32(&root, "yunji/audit/v1")?;
     aes_encrypt(&key, text, item_id.as_bytes())
 }
 
 /// 评论：用 OMK/personal 派生的独立子密钥，AAD 绑定 item_id。
 pub fn seal_comment(root_b64: &str, item_id: &str, text: &[u8]) -> Result<Vec<u8>, String> {
     let root = b64_decode(root_b64)?;
-    let key = hkdf32(&root, "knot/comment/v1")?;
+    let key = hkdf32(&root, "yunji/comment/v1")?;
     aes_encrypt(&key, text, item_id.as_bytes())
 }
 
 pub fn open_comment(root_b64: &str, item_id: &str, data: &[u8]) -> Result<Vec<u8>, String> {
     let root = b64_decode(root_b64)?;
-    let key = hkdf32(&root, "knot/comment/v1")?;
+    let key = hkdf32(&root, "yunji/comment/v1")?;
     aes_decrypt(&key, data, item_id.as_bytes())
 }
 
 pub fn open_audit(root_b64: &str, item_id: &str, data: &[u8]) -> Result<Vec<u8>, String> {
     let root = b64_decode(root_b64)?;
-    let key = hkdf32(&root, "knot/audit/v1")?;
+    let key = hkdf32(&root, "yunji/audit/v1")?;
     aes_decrypt(&key, data, item_id.as_bytes())
 }
 
@@ -632,11 +632,11 @@ pub fn open_audit(root_b64: &str, item_id: &str, data: &[u8]) -> Result<Vec<u8>,
 pub const BACKUP_VERSION: u8 = 0x01;
 
 /// 可移植备份：密码加密（与身份无关），任何人拿到文件+密码都能恢复。
-/// 格式：0x01 || salt(16) || AES-GCM(Argon2id(密码,salt), aad="knot-backup")
+/// 格式：0x01 || salt(16) || AES-GCM(Argon2id(密码,salt), aad="yunji-backup")
 pub fn seal_backup(password: &str, plaintext: &[u8]) -> Result<Vec<u8>, String> {
     let salt = random_bytes::<16>();
     let kek = derive_kek(password, &salt)?;
-    let sealed = aes_encrypt(&kek, plaintext, b"knot-backup")?;
+    let sealed = aes_encrypt(&kek, plaintext, b"yunji-backup")?;
 
     let mut out = Vec::with_capacity(1 + 16 + sealed.len());
     out.push(BACKUP_VERSION);
@@ -651,21 +651,21 @@ pub fn open_backup(password: &str, data: &[u8]) -> Result<Vec<u8>, String> {
     }
     let salt = &data[1..17];
     let kek = derive_kek(password, salt)?;
-    aes_decrypt(&kek, &data[17..], b"knot-backup").map_err(|_| "备份密码错误".to_string())
+    aes_decrypt(&kek, &data[17..], b"yunji-backup").map_err(|_| "备份密码错误".to_string())
 }
 
 // ----------------------------------------------------------------- archive
 
-/// 组织归档：AES-256-GCM(HKDF(OMK, "knot/archive/v1"), aad = org_id)。
+/// 组织归档：AES-256-GCM(HKDF(OMK, "yunji/archive/v1"), aad = org_id)。
 pub fn archive_seal(omk_b64: &str, org_id: &str, plaintext: &[u8]) -> Result<Vec<u8>, String> {
     let omk = b64_decode(omk_b64)?;
-    let key = hkdf32(&omk, "knot/archive/v1")?;
+    let key = hkdf32(&omk, "yunji/archive/v1")?;
     aes_encrypt(&key, plaintext, org_id.as_bytes())
 }
 
 pub fn archive_open(omk_b64: &str, org_id: &str, sealed: &[u8]) -> Result<Vec<u8>, String> {
     let omk = b64_decode(omk_b64)?;
-    let key = hkdf32(&omk, "knot/archive/v1")?;
+    let key = hkdf32(&omk, "yunji/archive/v1")?;
     aes_decrypt(&key, sealed, org_id.as_bytes())
 }
 

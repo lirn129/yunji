@@ -42,7 +42,7 @@ fn load_profiles_from(dir: &std::path::Path) -> IdentityProfiles {
 }
 
 fn account_db_path(dir: &std::path::Path, account_id: &str) -> PathBuf {
-    dir.join(format!("knot-{account_id}.db"))
+    dir.join(format!("yunji-{account_id}.db"))
 }
 
 impl AppState {
@@ -62,9 +62,9 @@ impl AppState {
         Ok(())
     }
 
-    /// 指向某个账号的本地库；首次从旧的单库 knot.db 迁移。
+    /// 指向某个账号的本地库；首次从旧的单库 yunji.db 迁移。
     fn switch_db(&self, account_id: Option<&str>) -> Result<(), String> {
-        let guest = self.data_dir.join("knot.db");
+        let guest = self.data_dir.join("yunji.db");
         let path = match account_id {
             Some(id) => account_db_path(&self.data_dir, id),
             None => guest.clone(),
@@ -77,8 +77,8 @@ impl AppState {
         if account_id.is_some() && !path.exists() && guest.exists() {
             let _ = fs::rename(&guest, &path);
             for suffix in ["-wal", "-shm"] {
-                let from = self.data_dir.join(format!("knot.db{suffix}"));
-                let to = self.data_dir.join(format!("knot-{}.db{suffix}", account_id.unwrap()));
+                let from = self.data_dir.join(format!("yunji.db{suffix}"));
+                let to = self.data_dir.join(format!("yunji-{}.db{suffix}", account_id.unwrap()));
                 if from.exists() {
                     let _ = fs::rename(from, to);
                 }
@@ -970,7 +970,7 @@ pub fn run() {
                 use std::os::unix::fs::PermissionsExt;
                 let _ = fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o700));
             }
-            let conn = store::open(&data_dir.join("knot.db"))?;
+            let conn = store::open(&data_dir.join("yunji.db"))?;
             let mut identity = fs::read_to_string(data_dir.join("identity.key"))
                 .ok()
                 .map(|s| s.trim().to_string())
@@ -997,7 +997,7 @@ pub fn run() {
                 close_to_tray: Mutex::new(true),
             };
 
-            // 有身份时切换到该账号的独立本地库（旧的 knot.db 会自动迁移）
+            // 有身份时切换到该账号的独立本地库（旧的 yunji.db 会自动迁移）
             if let Some(identity) = identity {
                 let _ = state.remember_identity(&identity);
             }
@@ -1008,12 +1008,12 @@ pub fn run() {
                 use tauri::menu::{Menu, MenuItem};
                 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
-                let show_item = MenuItem::with_id(app, "show", "打开 Knot", true, None::<&str>)?;
+                let show_item = MenuItem::with_id(app, "show", "打开云记", true, None::<&str>)?;
                 let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
                 let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
 
-                let mut tray = TrayIconBuilder::with_id("knot-tray")
-                    .tooltip("Knot 结记")
+                let mut tray = TrayIconBuilder::with_id("yunji-tray")
+                    .tooltip("云记")
                     .menu(&menu)
                     .show_menu_on_left_click(false)
                     .on_menu_event(|app, event| match event.id.as_ref() {
@@ -1272,7 +1272,7 @@ async fn stream_events(
             let block: String = buffer.drain(..index + 2).collect();
             for line in block.lines() {
                 if let Some(data) = line.strip_prefix("data:") {
-                    let _ = app.emit("knot-change", data.trim().to_string());
+                    let _ = app.emit("yunji-change", data.trim().to_string());
                 }
             }
         }
@@ -1298,7 +1298,7 @@ fn start_events(
     let handle = tauri::async_runtime::spawn(async move {
         loop {
             if let Err(error) = stream_events(app.clone(), server.clone(), org_id.clone(), token.clone(), since).await {
-                let _ = app.emit("knot-events-error", error);
+                let _ = app.emit("yunji-events-error", error);
             }
             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
         }
@@ -1393,9 +1393,9 @@ mod account_profile_tests {
     use super::*;
 
     fn temp_state() -> (AppState, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("knot-account-test-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("yunji-account-test-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
-        let conn = store::open(&dir.join("knot.db")).unwrap();
+        let conn = store::open(&dir.join("yunji.db")).unwrap();
         let state = AppState {
             data_dir: dir.clone(),
             db: Mutex::new(conn),

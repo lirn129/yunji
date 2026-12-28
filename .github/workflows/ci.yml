@@ -14,9 +14,9 @@ jobs:
         with:
           dotnet-version: '10.0.x'
       - name: 恢复
-        run: dotnet restore Knot.slnx
+        run: dotnet restore Yunji.slnx
       - name: 测试
-        run: dotnet test Knot.slnx --configuration Release --no-restore
+        run: dotnet test Yunji.slnx --configuration Release --no-restore
 
   client:
     name: 客户端构建与密码学测试

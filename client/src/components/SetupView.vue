@@ -138,9 +138,9 @@ async function scanIdentity() {
       ),
     ]).finally(() => window.clearTimeout(timer))
     const raw = (result.content ?? '').trim()
-    const identity = raw.replace(/^knot:\/\/identity\//i, '').replace(/^knot:/i, '').trim()
-    if (!identity.startsWith('knot1')) {
-      throw new Error('二维码内容不是有效的 Knot 身份串')
+    const identity = raw.replace(/^yunji:\/\/identity\//i, '').replace(/^yunji:/i, '').trim()
+    if (!identity.startsWith('yunji1')) {
+      throw new Error('二维码内容不是有效的云记身份串')
     }
 
     identityInput.value = identity
@@ -165,13 +165,13 @@ async function cancelScan() {
 
 /** windowed 模式相机预览在 WebView 背后，必须把页面背景切透明才能看到。 */
 watch(scanning, (active) => {
-  document.body.classList.toggle('knot-scanning', active)
-  document.documentElement.classList.toggle('knot-scanning', active)
+  document.body.classList.toggle('yunji-scanning', active)
+  document.documentElement.classList.toggle('yunji-scanning', active)
 })
 
 onBeforeUnmount(() => {
-  document.body.classList.remove('knot-scanning')
-  document.documentElement.classList.remove('knot-scanning')
+  document.body.classList.remove('yunji-scanning')
+  document.documentElement.classList.remove('yunji-scanning')
 })
 
 async function importIdentity() {
@@ -196,8 +196,8 @@ async function importIdentity() {
   <div class="setup" :class="{ scanning }">
     <section class="hero">
       <div class="brand-line">
-        <span class="logo">K</span>
-        <span class="wordmark">Knot 结记</span>
+        <span class="logo">云</span>
+        <span class="wordmark">云记</span>
       </div>
 
       <h1>把想法记下来，<br />只属于你们。</h1>
@@ -246,7 +246,7 @@ async function importIdentity() {
           </button>
         </div>
         <p class="server-hint">
-          首次使用请填写你的 Knot 服务端地址；可以先用「测试」确认连通性。
+          首次使用请填写你的云记服务端地址；可以先用「测试」确认连通性。
         </p>
         <p v-if="serverError" class="server-error">{{ serverError }}</p>
       </div>
@@ -301,7 +301,7 @@ async function importIdentity() {
           {{ scanning ? '正在打开相机…' : '扫码登录' }}
         </button>
         <p v-if="canScan" class="scan-hint">
-          在电脑上打开 Knot → 设置 → 生成登录二维码，然后扫描
+          在电脑上打开云记 → 设置 → 生成登录二维码，然后扫描
         </p>
 
         <label class="label">身份串</label>
@@ -309,7 +309,7 @@ async function importIdentity() {
           v-model="identityInput"
           class="input textarea"
           rows="4"
-          placeholder="knot1..."
+          placeholder="yunji1..."
           spellcheck="false"
         />
         <p class="hint">粘贴时可用空格或换行分组，系统会自动清理。</p>

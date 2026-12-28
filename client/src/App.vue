@@ -92,9 +92,9 @@ watch(
   () => [session.ready, session.identity, session.orgs.length] as const,
   () => {
     if (!session.ready || !session.identity) return
-    if (localStorage.getItem('knot.onboarded')) return
+    if (localStorage.getItem('yunji.onboarded')) return
     if (session.orgs.length > 0) {
-      localStorage.setItem('knot.onboarded', '1')
+      localStorage.setItem('yunji.onboarded', '1')
       return
     }
     showOnboarding.value = true
@@ -147,7 +147,7 @@ const selectMode = ref(false)
 const selectedIds = ref<string[]>([])
 const confirmBatchDelete = ref(false)
 const searchInput = ref<HTMLInputElement | null>(null)
-const listWidth = ref(Number(localStorage.getItem('knot.listWidth')) || 336)
+const listWidth = ref(Number(localStorage.getItem('yunji.listWidth')) || 336)
 const resizing = ref(false)
 const SNAP_POINTS = [300, 336, 400, 480]
 const DEFAULT_LIST_WIDTH = 336
@@ -191,6 +191,25 @@ const canManage = computed(() => {
 const isOwner = computed(() => session.currentOrg?.role === 'owner')
 
 const dirtyCount = computed(() => session.items.filter((item) => item.dirty).length)
+const noteCount = computed(() => session.items.filter((item) => item.item_type === 'note').length)
+const todoCount = computed(() => session.items.filter((item) => item.item_type === 'todo').length)
+const orgOverdueTodoCount = computed(() => {
+  const now = Date.now()
+  return session.allTodos.filter(
+    (todo) => todo.orgId === session.currentOrgId && todo.dueTs !== null && todo.dueTs <= now,
+  ).length
+})
+const listScopeLabel = computed(() => {
+  if (session.view === 'todos' && session.todoScope === 'all') return '全部组织'
+  return session.currentOrg?.name ?? '未选择组织'
+})
+const emptyEditorHint = computed(() => {
+  if (session.view === 'todos') {
+    return session.todoScope === 'all' ? '从左侧勾选待办，或点击打开所在清单' : '从左侧选择一条待办'
+  }
+  if (session.view === 'reminders') return '提醒中心记录在左侧，点「打开」跳转到条目'
+  return '从左侧选择一条笔记，或新建一条'
+})
 
 function flash(message: string) {
   toast.value = message
@@ -245,9 +264,14 @@ function searchable(item: ItemRow): string {
     .toLowerCase()
 }
 
+const viewKind = computed<'note' | 'todo'>(() => (session.view === 'todos' ? 'todo' : 'note'))
+const kindItems = computed(() => session.sortedItems.filter((item) => item.item_type === viewKind.value))
+
 const filteredItems = computed(() => {
-  let items = session.sortedItems
-  if (session.activeTag) items = items.filter((item) => tagsOf(item).includes(session.activeTag))
+  let items = kindItems.value
+  if (session.view === 'notes' && session.activeTag) {
+    items = items.filter((item) => tagsOf(item).includes(session.activeTag))
+  }
   const q = query.value.trim().toLowerCase()
   if (q) items = items.filter((item) => searchable(item).includes(q))
   return items
@@ -372,7 +396,7 @@ function applyListWidth() {
 function commitListWidth(width: number) {
   listWidth.value = Math.min(560, Math.max(280, Math.round(width)))
   applyListWidth()
-  localStorage.setItem('knot.listWidth', String(listWidth.value))
+  localStorage.setItem('yunji.listWidth', String(listWidth.value))
 }
 
 function startResize(event: PointerEvent) {
@@ -426,7 +450,7 @@ async function downloadQr() {
   if (!inviteQr.value) return
   const target = await save({
     title: '保存邀请二维码',
-    defaultPath: `knot-${session.currentOrg?.name ?? 'invite'}.png`,
+    defaultPath: `yunji-${session.currentOrg?.name ?? 'invite'}.png`,
     filters: [{ name: 'PNG', extensions: ['png'] }],
   })
   if (!target) return
@@ -500,8 +524,15 @@ async function batchDelete() {
 }
 
 watch(
-  () => [session.currentOrgId, session.view] as const,
+  () => [session.currentOrgId, session.view, session.todoScope] as const,
   () => exitSelect(),
+)
+
+watch(
+  () => session.view,
+  () => {
+    query.value = ''
+  },
 )
 
 function newNote() {
@@ -515,7 +546,8 @@ function newTodo() {
 }
 
 function focusSearch() {
-  if (session.view !== 'org') session.setView('org')
+  if (session.view === 'reminders') session.setView('notes')
+  else if (session.view === 'todos' && session.todoScope === 'all') session.setTodoScope('org')
   void nextTick(() => searchInput.value?.focus())
 }
 
@@ -565,15 +597,15 @@ function onGlobalKey(event: KeyboardEvent) {
       break
     case '1':
       event.preventDefault()
-      session.setView('todos')
+      session.setView('notes')
       break
     case '2':
       event.preventDefault()
-      session.setView('reminders')
+      session.setView('todos')
       break
     case '3':
       event.preventDefault()
-      session.setView('org')
+      session.setView('reminders')
       break
   }
 }
@@ -973,7 +1005,10 @@ async function toggleCloseToTray() {
 
 const orgSheetActions = computed(() => {
   const actions = [] as Array<{ key: string; label: string; disabled?: boolean }>
-  if (session.items.length) {
+  if (
+    kindItems.value.length &&
+    (session.view === 'notes' || (session.view === 'todos' && session.todoScope === 'org'))
+  ) {
     actions.push({ key: 'select', label: selectMode.value ? '退出批量选择' : '批量选择' })
   }
   actions.push(
@@ -1013,7 +1048,7 @@ async function refreshFeedBadge() {
   }
   try {
     const res = await api.activity(30)
-    const seen = Number(localStorage.getItem(`knot-feed-last-seen:${session.server}`) || 0)
+    const seen = Number(localStorage.getItem(`yunji-feed-last-seen:${session.server}`) || 0)
     feedUnread.value = res.data.filter((entry) => entry.createdAtMs > seen).length
   } catch {
     // 离线或未登录时保留上次角标
@@ -1021,8 +1056,7 @@ async function refreshFeedBadge() {
 }
 
 async function openFeedItem(orgId: string, itemId: string) {
-  if (orgId !== session.currentOrgId) await session.selectOrg(orgId)
-  session.selectedItemId = itemId
+  await session.openItem(orgId, itemId)
 }
 
 async function applyServer() {
@@ -1092,23 +1126,31 @@ async function logout() {
   >
     <aside class="sidebar">
       <div class="brand">
-        <span class="mark">K</span>
+        <span class="mark">云</span>
         <div class="brand-text">
-          <span class="brand-name">Knot</span>
-          <span class="brand-sub">结记</span>
+          <span class="brand-name">云记</span>
         </div>
       </div>
 
       <nav class="primary-nav">
         <button
           class="nav-item"
+          :class="{ active: session.view === 'notes' }"
+          @click="session.setView('notes')"
+        >
+          <FileText :size="16" />
+          <span class="nav-label">记事</span>
+          <span v-if="noteCount" class="nav-count">{{ noteCount }}</span>
+        </button>
+        <button
+          class="nav-item"
           :class="{ active: session.view === 'todos' }"
           @click="session.setView('todos')"
         >
           <ListTodo :size="16" />
-          <span class="nav-label">我的待办</span>
-          <span v-if="session.openTodoCount" class="nav-count" :class="{ hot: session.overdueCount > 0 }">
-            {{ session.openTodoCount }}
+          <span class="nav-label">待办</span>
+          <span v-if="todoCount" class="nav-count" :class="{ hot: orgOverdueTodoCount > 0 }">
+            {{ todoCount }}
           </span>
         </button>
         <button
@@ -1133,7 +1175,10 @@ async function logout() {
           v-for="org in session.orgs"
           :key="org.org_id"
           class="org"
-          :class="{ active: session.view === 'org' && org.org_id === session.currentOrgId }"
+          :class="{
+            active:
+              (session.view === 'notes' || session.view === 'todos') && org.org_id === session.currentOrgId,
+          }"
           @click="session.selectOrg(org.org_id)"
         >
           <span class="org-avatar">{{ org.name.slice(0, 1).toUpperCase() }}</span>
@@ -1165,12 +1210,39 @@ async function logout() {
       </button>
     </aside>
 
-    <!-- 我的待办 -->
-    <section v-if="session.view === 'todos'" class="list">
+    <!-- 我的待办（跨组织聚合） -->
+    <section v-if="session.view === 'todos' && session.todoScope === 'all'" class="list">
       <header>
-        <h2>我的待办</h2>
+        <div class="head-title">
+          <h2>待办</h2>
+          <span class="head-count">全部组织</span>
+        </div>
         <span class="head-count">{{ session.openTodoCount }} 项</span>
       </header>
+
+      <div class="scope-row">
+        <div class="scope-tabs" role="tablist">
+          <button
+            role="tab"
+            :aria-selected="false"
+            @click="session.setTodoScope('org')"
+          >
+            当前组织
+            <span class="scope-count">{{ todoCount }}</span>
+          </button>
+          <button
+            role="tab"
+            :aria-selected="true"
+            class="active"
+            @click="session.setTodoScope('all')"
+          >
+            我的待办
+            <span class="scope-count" :class="{ hot: session.overdueCount > 0 }">
+              {{ session.openTodoCount }}
+            </span>
+          </button>
+        </div>
+      </div>
 
       <div class="todos-view">
         <div v-for="group in todoGroups" :key="group.key" class="todo-group">
@@ -1205,6 +1277,13 @@ async function logout() {
           hint="在笔记里添加待办，或新建一个待办清单"
         />
       </div>
+
+      <footer>
+        <button class="sync" :disabled="session.syncing || !session.currentOrg" @click="session.sync()">
+          {{ session.syncing ? '同步中…' : '同步' }}
+        </button>
+        <span class="status">{{ session.error || session.status }}</span>
+      </footer>
     </section>
 
     <!-- 提醒中心 -->
@@ -1237,15 +1316,18 @@ async function logout() {
       </div>
     </section>
 
-    <!-- 组织内容 -->
+    <!-- 记事 / 待办（当前组织） -->
     <section v-else class="list">
       <header>
-        <h2>{{ session.currentOrg?.name ?? '未选择组织' }}</h2>
+        <div class="head-title">
+          <h2>{{ session.view === 'notes' ? '记事' : '待办' }}</h2>
+          <span class="head-count org-pill" :title="listScopeLabel">{{ listScopeLabel }}</span>
+        </div>
         <span v-if="presenceLabel" class="presence-pill">● {{ presenceLabel }}</span>
         <div class="list-actions">
           <div class="desktop-actions">
             <button
-              v-if="session.items.length"
+              v-if="kindItems.length"
               class="icon-btn"
               :class="{ on: selectMode }"
               title="批量选择"
@@ -1266,16 +1348,40 @@ async function logout() {
         </div>
       </header>
 
+      <div v-if="session.view === 'todos'" class="scope-row">
+        <div class="scope-tabs" role="tablist">
+          <button
+            role="tab"
+            :aria-selected="true"
+            class="active"
+            @click="session.setTodoScope('org')"
+          >
+            当前组织
+            <span class="scope-count">{{ todoCount }}</span>
+          </button>
+          <button
+            role="tab"
+            :aria-selected="false"
+            @click="session.setTodoScope('all')"
+          >
+            我的待办
+            <span class="scope-count" :class="{ hot: session.overdueCount > 0 }">
+              {{ session.openTodoCount }}
+            </span>
+          </button>
+        </div>
+      </div>
+
       <div class="new-row">
-        <button class="new-btn main" @click="session.newItem('note')">
-          <FilePlus2 :size="15" /> 笔记
+        <button v-if="session.view === 'notes'" class="new-btn main" @click="session.newItem('note')">
+          <FilePlus2 :size="15" /> 新建笔记
         </button>
-        <button class="new-btn" @click="session.newItem('todo')">
-          <ListPlus :size="15" /> 待办
+        <button v-else class="new-btn main" @click="session.newItem('todo')">
+          <ListPlus :size="15" /> 新建待办
         </button>
       </div>
 
-      <div v-if="session.tagStats.length" class="tag-row">
+      <div v-if="session.view === 'notes' && session.tagStats.length" class="tag-row">
         <button
           v-for="t in session.tagStats"
           :key="t.tag"
@@ -1294,14 +1400,20 @@ async function logout() {
             ref="searchInput"
             v-model="query"
             class="search"
-            placeholder="搜索标题、正文、待办…"
+            :placeholder="session.view === 'notes' ? '搜索标题、正文…' : '搜索标题、待办项…'"
           />
         </div>
-        <span v-if="query" class="search-count">{{ filteredItems.length }}/{{ session.items.length }}</span>
+        <span v-if="query" class="search-count">{{ filteredItems.length }}/{{ kindItems.length }}</span>
       </div>
 
-      <div v-if="session.items.length === 0" class="items">
-        <EmptyState variant="inbox" title="这里还没有内容" hint="用上方按钮新建一条笔记或待办" />
+      <div v-if="kindItems.length === 0" class="items">
+        <EmptyState
+          v-if="session.view === 'notes'"
+          variant="inbox"
+          title="还没有笔记"
+          hint="点击上方「新建笔记」开始记录"
+        />
+        <EmptyState v-else variant="inbox" title="还没有待办" hint="点击上方「新建待办」创建待办清单" />
       </div>
       <div v-else-if="filteredItems.length === 0" class="items">
         <EmptyState variant="search" :title="`没有匹配「${query}」的内容`" hint="换个关键词，或清除标签筛选" />
@@ -1437,19 +1549,19 @@ async function logout() {
         :item="session.selectedItem"
       />
       <div v-else class="empty-editor">
-        <p>
-          {{
-            session.view === 'todos'
-              ? '从左侧选择一条待办'
-              : session.view === 'reminders'
-                ? '提醒中心记录在左侧，点「打开」跳转到条目'
-                : '选择左侧记录，或新建一条'
-          }}
-        </p>
+        <p>{{ emptyEditorHint }}</p>
       </div>
     </main>
 
     <nav v-if="isMobile" class="bottom-nav">
+      <button
+        class="bnav-item"
+        :class="{ active: session.view === 'notes' }"
+        @click="session.setView('notes')"
+      >
+        <FileText :size="19" />
+        <span class="bnav-label">记事</span>
+      </button>
       <button
         class="bnav-item"
         :class="{ active: session.view === 'todos' }"
@@ -1457,7 +1569,7 @@ async function logout() {
       >
         <ListTodo :size="19" />
         <span class="bnav-label">待办</span>
-        <span v-if="session.openTodoCount" class="bnav-badge">{{ session.openTodoCount }}</span>
+        <span v-if="todoCount" class="bnav-badge">{{ todoCount }}</span>
       </button>
       <button
         class="bnav-item"
@@ -1490,7 +1602,7 @@ async function logout() {
 
   <Modal v-if="showJoin" title="用邀请串加入" @close="showJoin = false">
     <label class="field-label">邀请串</label>
-    <textarea v-model="joinText" class="field textarea" rows="5" placeholder="kni1...." spellcheck="false" />
+    <textarea v-model="joinText" class="field textarea" rows="5" placeholder="yji1...." spellcheck="false" />
     <p class="tip">邀请串包含组织密钥，请通过可信渠道传输。</p>
     <p v-if="modalError" class="error">{{ modalError }}</p>
     <button class="submit" :disabled="busy" @click="joinOrg">{{ busy ? '加入中…' : '加入' }}</button>
@@ -1521,14 +1633,14 @@ async function logout() {
         <button class="submit secondary" @click="copy(inviteText, '邀请串已复制')">复制邀请串</button>
         <button
           class="submit secondary"
-          @click="copy(`我在 Knot 建了「${session.currentOrg?.name ?? '组织'}」，用这条邀请串加入：\n${inviteText}`, '邀请文案已复制')"
+          @click="copy(`我在云记建了「${session.currentOrg?.name ?? '组织'}」，用这条邀请串加入：\n${inviteText}`, '邀请文案已复制')"
         >
           复制分享文案
         </button>
         <button class="submit secondary" :disabled="!inviteQr" @click="downloadQr">下载二维码</button>
         <button class="submit secondary" :disabled="!inviteQr" @click="printInvite">打印邀请卡</button>
       </div>
-      <p class="tip">对方打开 Knot → 加入组织 → 粘贴邀请串或扫码。持有此串等于拥有该组织的读取权限。</p>
+      <p class="tip">对方打开云记 → 加入组织 → 粘贴邀请串或扫码。持有此串等于拥有该组织的读取权限。</p>
     </template>
 
     <p v-if="modalError" class="error">{{ modalError }}</p>
@@ -1678,7 +1790,7 @@ async function logout() {
       {{ confirmPlain ? '再次点击：导出明文（有泄露风险）' : '导出明文 Markdown…' }}
     </button>
     <button class="submit secondary" :disabled="exporting" @click="exportEncrypted">
-      导出加密归档 .knotbak
+      导出加密归档 .yunjibak
     </button>
     <button class="submit secondary" :disabled="exporting" @click="importArchive">
       从归档导入为新组织
@@ -1892,7 +2004,7 @@ async function logout() {
     <p class="tip">新建一个身份，或粘贴已有身份串。账号之间数据完全隔离，可随时切换。</p>
     <button class="submit secondary" :disabled="busy" @click="addNewAccount">新建身份并添加</button>
     <label class="field-label">或粘贴身份串</label>
-    <textarea v-model="addIdentityInput" class="field textarea mono" rows="3" spellcheck="false" placeholder="knot1…" />
+    <textarea v-model="addIdentityInput" class="field textarea mono" rows="3" spellcheck="false" placeholder="yunji1…" />
     <button class="submit" :disabled="busy || !addIdentityInput.trim()" @click="importAccount">添加并切换</button>
     <p v-if="modalError" class="error">{{ modalError }}</p>
   </Modal>
@@ -1980,7 +2092,7 @@ async function logout() {
 
   <div v-if="inviteText" class="print-sheet">
     <h1>{{ session.currentOrg?.name }}</h1>
-    <p>扫描二维码，或在 Knot 中选择「加入组织」输入邀请串</p>
+    <p>扫描二维码，或在云记中选择「加入组织」输入邀请串</p>
     <img v-if="inviteQr" :src="inviteQr" alt="邀请二维码" />
     <code>{{ inviteText }}</code>
   </div>
@@ -2884,11 +2996,6 @@ h2 {
   letter-spacing: 0.2px;
 }
 
-.brand-sub {
-  font-size: 10px;
-  color: var(--text-faint);
-  letter-spacing: 3px;
-}
 
 .primary-nav {
   display: flex;
@@ -3084,6 +3191,69 @@ h2 {
 
 .new-btn.main:hover {
   background: #fbe0cd;
+}
+
+.head-title {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.org-pill {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scope-row {
+  padding: 0 16px 10px;
+}
+
+.scope-tabs {
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--bg-soft);
+}
+
+.scope-tabs button {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.scope-tabs button:hover {
+  color: var(--text);
+}
+
+.scope-tabs button.active {
+  background: var(--bg-panel);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+  font-weight: 600;
+}
+
+.scope-count {
+  font-size: 10.5px;
+  line-height: 16px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  color: var(--text-faint);
+}
+
+.scope-count.hot {
+  background: var(--danger-soft);
+  color: var(--danger);
 }
 
 .tag-row {
@@ -3993,8 +4163,7 @@ h2 {
   .section-label,
   .spacer,
   .account-text,
-  .org-role,
-  .brand span:last-child {
+  .org-role {
     display: none;
   }
 

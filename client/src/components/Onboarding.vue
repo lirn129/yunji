@@ -52,7 +52,7 @@ function run() {
 }
 
 function finish() {
-  localStorage.setItem('knot.onboarded', '1')
+  localStorage.setItem('yunji.onboarded', '1')
   emit('close')
 }
 </script>

@@ -43,7 +43,7 @@ import type {
   TodoView,
 } from '../lib/types'
 
-const DEVICE_NAME = `Knot · ${platform()}`
+const DEVICE_NAME = `云记 · ${platform()}`
 
 let unlistenChange: UnlistenFn | undefined
 let unlistenError: UnlistenFn | undefined
@@ -85,7 +85,7 @@ function isOmk(value: string): boolean {
   }
 }
 
-const rotationKeyStore = (orgId: string) => `knot-rotation:${orgId}`
+const rotationKeyStore = (orgId: string) => `yunji-rotation:${orgId}`
 
 function isLockedWrap(wrappedKey: string): boolean {
   try {
@@ -160,7 +160,8 @@ export const useSession = defineStore('session', {
     currentOrgId: '',
     items: [] as ItemRow[],
     selectedItemId: '',
-    view: 'org' as 'org' | 'todos' | 'reminders',
+    view: 'notes' as 'notes' | 'todos' | 'reminders',
+    todoScope: 'org' as 'org' | 'all',
     allTodos: [] as TodoView[],
     activeTag: '',
     deletedItems: [] as ItemRow[],
@@ -397,7 +398,8 @@ export const useSession = defineStore('session', {
       this.currentOrgId = ''
       this.items = []
       this.selectedItemId = ''
-      this.view = 'org'
+      this.view = 'notes'
+      this.todoScope = 'org'
       this.allTodos = []
       this.deletedItems = []
       this.reminderLog = []
@@ -438,7 +440,7 @@ export const useSession = defineStore('session', {
       const previous = this.identity
 
       const next = await invoke<IdentityInfo>('identity_generate')
-      const message = `knot-identity-v1\n${previous.account_id}\n${next.account_id}`
+      const message = `yunji-identity-v1\n${previous.account_id}\n${next.account_id}`
       const proof = await invoke<string>('sign_message', { identity: next.identity, message })
       await api.rotateIdentity({
         newAccountId: next.account_id,
@@ -827,7 +829,7 @@ export const useSession = defineStore('session', {
       return orgId
     },
 
-    /** 从 .knotbak 导入为新组织（重新封装附件），返回新组织 ID。 */
+    /** 从 .yunjibak 导入为新组织（重新封装附件），返回新组织 ID。 */
     async importArchive(): Promise<string | null> {
       const picked = await readArchiveFile()
       if (!picked) return null
@@ -867,7 +869,8 @@ export const useSession = defineStore('session', {
       this.currentOrgId = ''
       this.items = []
       this.selectedItemId = ''
-      this.view = 'org'
+      this.view = 'notes'
+      this.todoScope = 'org'
       this.activeTag = ''
       await this.loadAllTodos()
       if (this.orgs.length > 0) await this.selectOrg(this.orgs[0].org_id)
@@ -876,7 +879,8 @@ export const useSession = defineStore('session', {
     async selectOrg(orgId: string) {
       this.currentOrgId = orgId
       this.selectedItemId = ''
-      this.view = 'org'
+      if (this.view === 'reminders') this.view = 'notes'
+      this.todoScope = 'org'
       this.activeTag = ''
       await this.reloadItems()
       try {
@@ -920,10 +924,23 @@ export const useSession = defineStore('session', {
       this.presence = []
     },
 
-    setView(view: 'org' | 'todos' | 'reminders') {
+    setView(view: 'notes' | 'todos' | 'reminders') {
       this.view = view
+      const current = this.items.find((i) => i.item_id === this.selectedItemId)
+      if (
+        view === 'reminders' ||
+        (view === 'notes' && current && current.item_type !== 'note') ||
+        (view === 'todos' && current && current.item_type !== 'todo')
+      ) {
+        this.selectedItemId = ''
+      }
       if (view === 'todos') void this.loadAllTodos()
       if (view === 'reminders') this.reminderLog = loadReminderLog()
+    },
+
+    setTodoScope(scope: 'org' | 'all') {
+      this.todoScope = scope
+      if (scope === 'all') void this.loadAllTodos()
     },
 
     /** 聚合所有组织的未完成待办，按到期时间排序。 */
@@ -1006,7 +1023,8 @@ export const useSession = defineStore('session', {
     },
 
     async openTodo(orgId: string, itemId: string) {
-      this.view = 'org'
+      this.view = 'todos'
+      this.todoScope = 'org'
       if (this.currentOrgId !== orgId) {
         this.currentOrgId = orgId
         await this.reloadItems()
@@ -1017,7 +1035,18 @@ export const useSession = defineStore('session', {
 
     openReminder(log: ReminderLogEntry) {
       void this.openTodo(log.orgId, log.itemId)
-      this.view = 'org'
+    },
+
+    async openItem(orgId: string, itemId: string) {
+      if (this.currentOrgId !== orgId) await this.selectOrg(orgId)
+      const item = this.items.find((i) => i.item_id === itemId)
+      if (item?.item_type === 'todo') {
+        this.view = 'todos'
+        this.todoScope = 'org'
+      } else if (item?.item_type === 'note') {
+        this.view = 'notes'
+      }
+      this.selectedItemId = itemId
     },
 
     /** 稍后提醒：把待办到期时间推后 N 分钟，并允许再次提醒。 */
@@ -1093,11 +1122,11 @@ export const useSession = defineStore('session', {
           server: serverUrl(),
           token,
         })
-        unlistenChange = await listen<string>('knot-change', () => {
+        unlistenChange = await listen<string>('yunji-change', () => {
           window.clearTimeout(syncTimer)
           syncTimer = window.setTimeout(() => void this.sync(), 700)
         })
-        unlistenError = await listen<string>('knot-events-error', (event) => {
+        unlistenError = await listen<string>('yunji-events-error', (event) => {
           this.status = `实时连接中断：${event.payload}（自动重连中）`
         })
       } catch (error) {
@@ -1131,14 +1160,17 @@ export const useSession = defineStore('session', {
       this.items = await invoke<ItemRow[]>('item_list', { orgId: this.currentOrgId })
       // 手机/窄屏不自动选中第一条，否则一打开应用就进入编辑器，看不到列表
       const compact = window.matchMedia('(max-width: 900px)').matches
-      if (
-        !compact &&
-        this.items.length > 0 &&
-        !this.items.some((i) => i.item_id === this.selectedItemId)
-      ) {
-        this.selectedItemId = this.items[0].item_id
+      const selectable =
+        this.view === 'todos' && this.todoScope === 'org'
+          ? this.items.filter((i) => i.item_type === 'todo')
+          : this.view === 'notes'
+            ? this.items.filter((i) => i.item_type === 'note')
+            : []
+      const inView = selectable.some((i) => i.item_id === this.selectedItemId)
+      if (!inView) {
+        if (!compact && selectable.length > 0) this.selectedItemId = selectable[0].item_id
+        else if (!this.items.some((i) => i.item_id === this.selectedItemId)) this.selectedItemId = ''
       }
-      if (this.items.length === 0) this.selectedItemId = ''
     },
 
     async newItem(type: 'note' | 'todo') {
@@ -1160,7 +1192,8 @@ export const useSession = defineStore('session', {
       await invoke('item_save', { item })
       this.items = await invoke<ItemRow[]>('item_list', { orgId: this.currentOrgId })
       this.selectedItemId = item.item_id
-      this.view = 'org'
+      this.view = type === 'note' ? 'notes' : 'todos'
+      this.todoScope = 'org'
     },
 
     /** 增量维护待办索引：只重算发生变化的这一条，不扫全库。 */
@@ -1206,7 +1239,7 @@ export const useSession = defineStore('session', {
       const tombstone: ItemRow = { ...item, deleted: true, dirty: true, updated_at: new Date().toISOString() }
       await invoke('item_save', { item: tombstone })
       this.items = this.items.filter((i) => i.item_id !== itemId)
-      this.selectedItemId = this.items[0]?.item_id ?? ''
+      this.selectedItemId = this.items.find((i) => i.item_type === item.item_type)?.item_id ?? ''
       this.reindexItem(tombstone)
 
       this.undoTarget = tombstone

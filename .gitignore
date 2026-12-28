@@ -33,7 +33,7 @@ Thumbs.db
 .idea/
 
 # 本地开发配置（含数据库口令，勿提交）
-server/src/Knot.Api/appsettings.Development.json
+server/src/Yunji.Api/appsettings.Development.json
 
 # 构建产物与临时部署文件
 build/

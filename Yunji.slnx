@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/server/" />
+  <Folder Name="/server/src/">
+    <Project Path="server/src/Yunji.Api/Yunji.Api.csproj" />
+    <Project Path="server/src/Yunji.Core/Yunji.Core.csproj" />
+    <Project Path="server/src/Yunji.Data/Yunji.Data.csproj" />
+  </Folder>
+  <Folder Name="/server/tests/">
+    <Project Path="server/tests/Yunji.Tests/Yunji.Tests.csproj" />
+  </Folder>
+</Solution>

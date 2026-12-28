@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Knot 结记 · 90s project explainer video renderer (1920x1080 @ 30fps).
+"""云记 · 90s project explainer video renderer (1920x1080 @ 30fps).
 
 Editable timeline / motion design lives in this file + subtitles.py.
 No external video framework is required beyond Pillow + ffmpeg.
@@ -307,7 +307,7 @@ def draw_rich_block(d, x, y, text, ft, fill=INK, hl_fill=ORANGE_P, maxw=1100, li
 
 
 KEYWORDS = sorted(
-    ["Knot 结记", "团队自研", "自研", "端到端加密", "身份串", "随手记", "本地搜索", "团队共享",
+    ["云记", "团队自研", "自研", "端到端加密", "身份串", "随手记", "本地搜索", "团队共享",
      "修改历史", "历史", "到点提醒", "提醒中心", "加密", "密文", "增量同步", "离线", "冲突副本",
      "逾期", "以后", "没定日期", "四个平台", "安装包", "Vue 3", "Tauri 2", "Rust", ".NET 10"],
     key=len, reverse=True)
@@ -425,7 +425,7 @@ def transform_shot(name, cam):
     return img.resize((CW, CH), Image.Resampling.BILINEAR, box=(left, top, left + vw, top + vh))
 
 
-def draw_browser(base, name, cam, dim=0.0, tag=True, glow=False, title="Knot 结记 · 实时界面"):
+def draw_browser(base, name, cam, dim=0.0, tag=True, glow=False, title="云记 · 实时界面"):
     # drop shadow
     glow_rect(base, (CX - 2, CY + 12, CX + CW + 2, CY + CH + 26), radius=22,
               color=(0, 0, 0, 175), blur=26, grow=0)
@@ -790,7 +790,7 @@ def phase_intro(t):
         dr.arc((960 - r, 455 - r, 960 + r, 455 + r), a0, a0 + 62, fill=(255, 150, 85, int(130 * p)), width=3)
     _clip_paste(base, ring, 0, 0)
     d = ImageDraw.Draw(base, "RGBA")
-    draw_rich(d, 960, 585, [("Knot ", INK), ("结记", ORANGE_P)], F(86, "black"), INK, anchor="ma")
+    draw_rich(d, 960, 585, [("云", INK), ("记", ORANGE_P)], F(86, "black"), INK, anchor="ma")
     d.text((960, 700), "跨端加密记事与待办", font=F(30, "regular"), fill=(205, 216, 233, int(255 * p)), anchor="ma")
     draw_burst(base, t, 0.30, (960, 455), seed=101, n=92, rmax=430, life=0.68, glow_size=220, glow_alpha=125)
     return base
@@ -892,7 +892,7 @@ def phase_pos_a(t):
     # logo lockup
     la = smooth(clamp(lt / 0.35))
     draw_logo(base, 960, 318 - 10 * (1 - la), 142, glow=0.5 * la, glow_color=(255, 120, 50, 150))
-    draw_rich(d, 960, 414, [("Knot ", INK), ("结记", ORANGE_P)], F(104, "black"), INK, anchor="ma")
+    draw_rich(d, 960, 414, [("云", INK), ("记", ORANGE_P)], F(104, "black"), INK, anchor="ma")
     d.text((960, 548), "跨端协作的加密记事 + 待办", font=F(38, "medium"), fill=(222, 231, 244, 255), anchor="ma")
     # sweeping underline
     lw = 520 * ease_out(clamp((lt - 0.35) / 0.6))
@@ -989,12 +989,12 @@ def phase_s1_b(t):
     d.text((324, 764), "条演示记录命中「加密」", font=F(23, "regular"), fill=(196, 209, 228, 255), anchor="la")
     draw_browser(base, "04_search_filter.png", (430.0, 360.0, 1.5), glow=True)
     # click search box at source (398, 191)
-    target = cam_point((430.0, 360.0, 1.5), 398.0, 191.0)
+    target = cam_point((430.0, 360.0, 1.5), 404.0, 210.0)
     # click at 18.95 -> focus from 19.1
     focus_t = t - 19.1
     if focus_t > 0:
         draw_cam_and_focus(base, "04_search_filter.png", (430.0, 360.0, 1.5),
-                           (246.0, 156.0, 600.0, 226.0), "本地搜索", "输入「加密」，3 / 4 条命中",
+                           (246.0, 188.0, 592.0, 231.0), "本地搜索", "输入「加密」，3 / 4 条命中",
                            focus_t, label_pos=(1010, 420), darken=0.48, label_w=390, tag=False)
     draw_click_motion(base, t, 18.2, 18.95, (1640.0, 742.0), target, ctrl=(1420.0, 760.0), t_hide=1.2)
     return base
@@ -1012,7 +1012,7 @@ def phase_s1_c(t):
     # highlight tag filter row (source 248..700, 102..168) with outline, no darkening
     a = smooth(clamp((lt - 0.55) / 0.3))
     if a > 0:
-        r = cam_rect(cam, (246.0, 102.0, 700.0, 168.0))
+        r = cam_rect(cam, (246.0, 128.0, 568.0, 192.0))
         d2 = ImageDraw.Draw(base, "RGBA")
         glow_ring(base, r, radius=14, color=(255, 138, 61, 170), blur=12, grow=3, width=7, alpha=a)
         d2.rounded_rectangle(r, radius=14, outline=(255, 156, 86, int(240 * a)), width=3)
@@ -1043,14 +1043,14 @@ def phase_s2_a(t):
     cam = cam_mix(BASE_CAM, (750.0, 450.0, 1.05), ease_in_out(clamp(lt / 4.0)))
     draw_browser(base, "01_release_note.png", cam, glow=True)
     # click list item 本周发布待办 (source 380, 236) at t=28.95
-    target = cam_point(cam, 385.0, 236.0)
+    target = cam_point(cam, 60.0, 136.0)
     # freeze click target at the end-of-phase cam
     end_cam = (750.0, 450.0, 1.05)
-    target = cam_point(end_cam, 385.0, 236.0)
+    target = cam_point(end_cam, 60.0, 136.0)
     # outline the list item before click
     a = smooth(clamp((lt - 2.9) / 0.3))
     if a > 0:
-        r = cam_rect(cam, (250.0, 205.0, 562.0, 270.0))
+        r = cam_rect(cam, (12.0, 118.0, 186.0, 156.0))
         glow_ring(base, r, radius=14, color=(255, 138, 61, 170), blur=12, grow=3, width=7, alpha=a)
         ImageDraw.Draw(base, "RGBA").rounded_rectangle(r, radius=14, outline=(255, 156, 86, int(235 * a)), width=3)
     draw_click_motion(base, t, 28.05, 28.95, (1640.0, 740.0), target, ctrl=(1390.0, 720.0), t_hide=0.6)
@@ -1070,20 +1070,20 @@ def phase_s2_b(t):
     cam = (1040.0, 300.0, 1.32)
     name = "05_todo_before_check.png" if t < 31.0 else "06_todo_editor.png"
     draw_browser(base, name, cam, glow=True,
-                 title="Knot 结记 · 实时界面" if t < 31.0 else "Knot 结记 · 勾选后")
-    target = cam_point(cam, 628.0, 221.0)
+                 title="云记 · 实时界面" if t < 31.0 else "云记 · 勾选后")
+    target = cam_point(cam, 627.0, 212.0)
     # after click: focus on completed row + remaining counter
     focus_t = t - 31.05
     if focus_t > 0:
         rect_src = cam_rect(cam, (600.0, 196.0, 1450.0, 246.0))
         # manual focus only on row + small counter badge (custom hole is row)
-        draw_cam_and_focus(base, "06_todo_editor.png", cam, (598.0, 192.0, 1458.0, 250.0),
+        draw_cam_and_focus(base, "06_todo_editor.png", cam, (606.0, 192.0, 1468.0, 232.0),
                            "勾选完成", "剩余 3 / 4，已完成行加删除线",
                            focus_t, label_pos=(1120, 568), darken=0.50, label_w=420, tag=False)
         # mini badge for counter (top-left inside screenshot)
         b = smooth(clamp((focus_t - 0.1) / 0.25))
         if b > 0:
-            r = cam_rect(cam, (618.0, 22.0, 706.0, 54.0))
+            r = cam_rect(cam, (700.0, 22.0, 762.0, 48.0))
             dd = ImageDraw.Draw(base, "RGBA")
             dd.rounded_rectangle((r[0] - 10, r[1] - 7, r[2] + 10, r[3] + 7), radius=10,
                                  fill=(255, 138, 61, int(40 * b)), outline=(255, 156, 86, int(220 * b)), width=2)
@@ -1113,7 +1113,7 @@ def phase_s3_a(t):
     focus_t = t - 36.15
     if focus_t > 0:
         draw_cam_and_focus(base, "06_todo_editor.png", (1240.0, 275.0, 1.36),
-                           (1128.0, 142.0, 1438.0, 352.0), "截止时间 + 重复规则", "到期提醒，重复待办自动顺延",
+                           (1085.0, 130.0, 1455.0, 332.0), "截止时间 + 重复规则", "到期提醒，重复待办自动顺延",
                            focus_t, label_pos=(1030, 592), darken=0.52, label_w=400, tag=False)
     return base
 
@@ -1140,7 +1140,7 @@ def phase_s3_b(t):
     end_cam = (430.0, 310.0, 1.48)
     focus_t = t - 40.2
     if focus_t > 0:
-        hole_src = (236.0, 58.0, 568.0, 356.0)
+        hole_src = (244.0, 120.0, 572.0, 432.0)
         e = smooth(clamp(focus_t / 0.28))
         rect = cam_rect(end_cam, hole_src)
         # custom focus (draw_cam_and_focus handles outline + callout); use label on the right
@@ -1177,7 +1177,7 @@ def phase_s3_b(t):
             dd.ellipse((hx1 - 2, by + bh / 2 - 8, hx1 + 14, by + bh / 2 + 8), fill=(255, 138, 61, int(240 * a)))
         # subtle sequential ring inside list
         if focus_t > 0.25:
-            groups = [(238.0, 62.0, 566.0, 150.0), (238.0, 158.0, 566.0, 258.0), (238.0, 266.0, 566.0, 354.0)]
+            groups = [(250.0, 132.0, 566.0, 224.0), (250.0, 230.0, 566.0, 325.0), (250.0, 330.0, 566.0, 432.0)]
             tt = t - 42.45
             idx = 0 if tt < 0.85 else 1 if tt < 1.7 else 2 if tt < 2.65 else -1
             if idx >= 0:
@@ -1339,12 +1339,12 @@ def phase_f1_b(t):
         if t < 50.05:
             ft = t - 47.85
             draw_cam_and_focus(base, "02_encryption_note.png", end_cam,
-                               (598.0, 304.0, 1238.0, 436.0), "每条记录独立密钥", "AES-256-GCM · 组织密钥包裹",
+                               (600.0, 312.0, 1335.0, 378.0), "每条记录独立密钥", "AES-256-GCM · 组织密钥包裹",
                                ft, label_pos=(1050, 604), darken=0.52, label_w=400, tag=False)
         else:
             ft = t - 50.05
             draw_cam_and_focus(base, "02_encryption_note.png", end_cam,
-                               (598.0, 468.0, 1098.0, 592.0), "服务端看不到明文", "拿到的只有密文与必要元数据",
+                               (600.0, 398.0, 1300.0, 472.0), "服务端看不到明文", "拿到的只有密文与必要元数据",
                                ft, label_pos=(1110, 722), darken=0.56, label_w=400, tag=False)
     return base
 
@@ -1456,7 +1456,7 @@ def phase_f2_b(t):
     ft = t - 57.3
     if ft > 0:
         # highlight paragraph "同步策略" body
-        draw_cam_and_focus(base, "03_sync_note.png", cam, (598.0, 190.0, 1300.0, 400.0),
+        draw_cam_and_focus(base, "03_sync_note.png", cam, (600.0, 218.0, 1320.0, 300.0),
                            "增量同步", "SSE 实时推送 + 60 秒兜底轮询",
                            ft, label_pos=(1030, 580), darken=0.54, label_w=420, tag=False)
     return base
@@ -1490,7 +1490,7 @@ def phase_f2_c(t):
     draw_browser(base, "03_sync_note.png", cam, glow=True)
     ft = t - 60.25
     if ft > 0:
-        draw_cam_and_focus(base, "03_sync_note.png", cam, (598.0, 358.0, 1138.0, 482.0),
+        draw_cam_and_focus(base, "03_sync_note.png", cam, (600.0, 312.0, 1280.0, 385.0),
                            "冲突不丢数据", "不覆盖，保留冲突副本",
                            ft, label_pos=(1060, 602), darken=0.54, label_w=400, tag=False)
     return base
@@ -1533,7 +1533,7 @@ def phase_f3_a(t):
     # subtle pointer from stat tiles to the actual groups
     a = smooth(clamp((lt - 1.0) / 0.45))
     if a > 0:
-        r = cam_rect(cam, (240.0, 60.0, 565.0, 354.0))
+        r = cam_rect(cam, (244.0, 120.0, 572.0, 432.0))
         dd = ImageDraw.Draw(base, "RGBA")
         glow_ring(base, r, radius=16, color=(255, 138, 61, 160), blur=14, grow=3, width=8, alpha=a)
         dd.rounded_rectangle(r, radius=16, outline=(255, 156, 86, int(205 * a)), width=3)
@@ -1569,12 +1569,12 @@ def phase_f3_b(t):
     cam = cam_mix(BASE_CAM, (430.0, 310.0, 1.48), ease_in_out(clamp(lt / 0.55)))
     draw_browser(base, "07_my_todos.png", cam, glow=True)
     end_cam = (430.0, 310.0, 1.48)
-    groups = [(238.0, 62.0, 566.0, 150.0), (238.0, 158.0, 566.0, 258.0), (238.0, 266.0, 566.0, 354.0)]
+    groups = [(250.0, 132.0, 566.0, 224.0), (250.0, 230.0, 566.0, 325.0), (250.0, 330.0, 566.0, 432.0)]
     # darken outside the list and outline active group
     ft = t - 66.95
     if ft > 0:
         e = smooth(clamp(ft / 0.26))
-        hole_src = (236.0, 58.0, 568.0, 356.0)
+        hole_src = (244.0, 120.0, 572.0, 432.0)
         rect = cam_rect(end_cam, hole_src)
         mask = Image.new("L", (W, H), 0)
         dm = ImageDraw.Draw(mask)
@@ -1643,7 +1643,7 @@ def phase_g_a(t):
     _clip_paste(base, orbit, 0, 0)
     draw_logo(base, lx, ly, 214, glow=0.65, glow_color=(255, 120, 50, 160))
     d = ImageDraw.Draw(base, "RGBA")
-    d.text((lx, ly + 152), "Knot 结记", font=F(36, "black"), fill=(255, 245, 236, 255), anchor="ma")
+    d.text((lx, ly + 152), "云记", font=F(36, "black"), fill=(255, 245, 236, 255), anchor="ma")
     # explosion 3 at 70.50 behind logo
     draw_burst(base, t, 70.50, (lx, ly), seed=303, n=92, rmax=380, life=0.64, glow_size=200, glow_alpha=120)
     return base
@@ -1802,7 +1802,7 @@ def phase_g_c(t):
     d = ImageDraw.Draw(base, "RGBA")
     d.ellipse((136, 824, 154, 842), fill=ORANGE_L)
     d.text((170, 832), "本项目为团队自研", font=F(27, "bold"), fill=(255, 232, 214, 255), anchor="lm")
-    d.text((1790, 832), "Knot 结记  ·  v0.2.5", font=F(23, "medium"), fill=(255, 200, 154, 255), anchor="rm")
+    d.text((1790, 832), "云记  ·  v0.2.5", font=F(23, "medium"), fill=(255, 200, 154, 255), anchor="rm")
     return base
 
 
@@ -1822,7 +1822,7 @@ def scene_cta(t):
     a = ease_out(clamp(lt / 0.5))
     # logo
     draw_logo(base, 960, 296, 128, glow=0.55, glow_color=(255, 120, 50, 160))
-    draw_rich(d, 960, 388, [("Knot ", INK), ("结记", ORANGE_P)], F(82, "black"), INK, anchor="ma")
+    draw_rich(d, 960, 388, [("云", INK), ("记", ORANGE_P)], F(82, "black"), INK, anchor="ma")
     d.text((960, 496), "把想法记下来，只属于你们。", font=F(38, "medium"), fill=(234, 240, 250, 255), anchor="ma")
     d.rounded_rectangle((760, 566, 1160, 570), radius=2, fill=(255, 255, 255, 36))
     # info flow: 安装包 / 文档 / 源码 -> 项目仓库
@@ -1996,7 +1996,7 @@ def add_global_overlays(base: Image.Image, t: float) -> Image.Image:
     if ba > 0.01:
         draw_logo(base, 82, 62, 46, glow=0.18)
         d = ImageDraw.Draw(base, "RGBA")
-        d.text((120, 42), "Knot 结记", font=F(25, "bold"), fill=(250, 244, 236, int(255 * ba)), anchor="la")
+        d.text((120, 42), "云记", font=F(25, "bold"), fill=(250, 244, 236, int(255 * ba)), anchor="la")
         d.text((121, 74), "跨端加密记事与待办", font=F(14, "regular"), fill=(160, 176, 200, int(235 * ba)), anchor="la")
     # persistent top-right self-developed badge (0.2s -> 89.5s)
     sa = smooth(clamp((t - 0.16) / 0.32)) * (1.0 - smooth(clamp((t - 89.1) / 0.45)))
@@ -2127,7 +2127,7 @@ def main():
             "-i", str(silent), "-i", str(AUDIO / "mix_final.wav"),
             "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
             "-t", f"{DURATION:.3f}", "-movflags", "+faststart",
-            "-metadata", "title=Knot 结记 · 项目讲解（团队自研）", str(final),
+            "-metadata", "title=云记 · 项目讲解（团队自研）", str(final),
         ]
         subprocess.run(cmd, check=True)
         print("wrote", final)

@@ -38,7 +38,7 @@ if [ -f audio/mix_final.wav ]; then
     -i build/video_silent.mp4 -i audio/mix_final.wav \
     -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -b:a 192k -ar 48000 \
     -t 90.000 -movflags +faststart \
-    -metadata "title=Knot 结记 · 项目讲解（团队自研）" final.mp4
+    -metadata "title=云记 · 项目讲解（团队自研）" final.mp4
   echo "wrote final.mp4"
 else
   echo "audio/mix_final.wav missing; run src/mix_audio.py and gain step first" >&2

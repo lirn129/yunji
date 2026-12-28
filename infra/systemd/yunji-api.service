@@ -1,0 +1,23 @@
+[Unit]
+Description=Yunji API (encrypted notes & todos)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=yunji
+Group=yunji
+WorkingDirectory=/opt/yunji
+ExecStart=/opt/yunji/yunji-api --urls http://127.0.0.1:5099
+EnvironmentFile=/etc/yunji/yunji.env
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/yunji/data
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

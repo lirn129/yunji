@@ -1,8 +1,8 @@
 import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification'
 import type { TodoView } from './types'
 
-const NOTIFIED_KEY = 'knot.notified'
-const LOG_KEY = 'knot.reminderLog'
+const NOTIFIED_KEY = 'yunji.notified'
+const LOG_KEY = 'yunji.reminderLog'
 
 export interface ReminderLogEntry {
   id: string

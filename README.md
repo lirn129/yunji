@@ -1,8 +1,8 @@
-# Knot 结记
+# 云记
 
 跨端、多用户、端到端加密的**记事 + 待办**平台。
 
-- 没有注册、没有邮箱、没有密码：一串 `knot1...` 身份串既是账号也是恢复码
+- 没有注册、没有邮箱、没有密码：一串 `yunji1...` 身份串既是账号也是恢复码
 - 组织内多人协作，邀请串直通入组，无需对方在线
 - 笔记/待办在客户端加密，服务端只见密文
 - 离线优先，多设备增量同步（SSE 实时推送 + 60 秒兜底轮询），冲突自动保留副本
@@ -13,7 +13,8 @@
 - 提醒中心：提醒历史、稍后 10 分钟/1 小时（会改写该待办的到期时间）
 - 个人昵称：账号级，组织成员与修改历史中显示；成员列表按「角色 → 昵称拼音」排序
 - 组织管理：改名、成员移除、邀请撤销、退出/删除组织、设备撤销
-- 快捷键：⌘/Ctrl+N 新建笔记、⌘/Ctrl+Shift+N 新建待办、⌘/Ctrl+K 搜索、⌘/Ctrl+1/2/3 切换视图
+- 入口：侧边栏「记事」「待办」分开显示；「待办」内可切换「当前组织 / 我的待办（跨组织聚合）」
+- 快捷键：⌘/Ctrl+N 新建笔记、⌘/Ctrl+Shift+N 新建待办、⌘/Ctrl+K 搜索、⌘/Ctrl+1/2/3 切换记事 / 待办 / 提醒
 - 邀请二维码与分享文案，支持下载 PNG / 打印邀请卡
 - 列表宽度可拖拽（吸附常用宽度、双击复位、键盘微调）
 - 冲突合并：自动生成副本并可左右对比后采纳
@@ -23,8 +24,8 @@
 - Markdown 默认渲染（marked + DOMPurify 消毒，外链用系统浏览器打开），右上角小入口切换源码
 - 标签：笔记打标签、按标签筛选、列表内展示
 - 图片附件缩略图 + 灯箱预览（解密后内存渲染，不落明文）
-- 导出：明文 Markdown 包（二次确认）或加密归档 `.knotbak`，支持归档导入为新组织
-- 组织备份：`.knotorg` 用独立密码加密，任意账号可恢复为新组织（跨用户迁移）
+- 导出：明文 Markdown 包（二次确认）或加密归档 `.yunjibak`，支持归档导入为新组织
+- 组织备份：`.yunjiorg` 用独立密码加密，任意账号可恢复为新组织（跨用户迁移）
 - 条目可见范围：组织可见 / 仅自己可见（个人密钥加密，其他成员无法解密）
 - 评论与 @提醒：条目级讨论，端到端加密；动态流聚合评论并标出「@我」
 - 跨组织动态流：按时间聚合各组织修改，本地解密摘要，未读角标
@@ -45,9 +46,9 @@
 ```
 docs/            架构、密码学、API、数据模型、构建说明
 server/
-  src/Knot.Core/ 领域实体 + 身份/签名原语（BouncyCastle）
-  src/Knot.Data/ EF Core（Npgsql / Sqlite，含迁移）
-  src/Knot.Api/  Minimal API + JWT + SSE + 限流
+  src/Yunji.Core/ 领域实体 + 身份/签名原语（BouncyCastle）
+  src/Yunji.Data/ EF Core（Npgsql / Sqlite，含迁移）
+  src/Yunji.Api/  Minimal API + JWT + SSE + 限流
   tests/         xUnit：密码学、鉴权、组织、同步、冲突、密钥环、附件（32 项）
   tools/         测试向量生成器、冒烟 CLI
 client/
@@ -62,7 +63,7 @@ infra/           systemd / nginx / 部署与备份脚本
 ### 1. 服务端（本机 SQLite）
 
 ```bash
-cd server/src/Knot.Api
+cd server/src/Yunji.Api
 dotnet run                     # 默认 sqlite，监听 5099
 ```
 
@@ -77,8 +78,8 @@ dotnet run
 连接串与 JWT 密钥通过环境变量覆盖，例如：
 
 ```bash
-Knot__ConnectionString="Host=127.0.0.1;Database=knot;Username=knot;Password=***"
-Knot__JwtSecret="base64(32 bytes)"
+Yunji__ConnectionString="Host=127.0.0.1;Database=yunji;Username=yunji;Password=***"
+Yunji__JwtSecret="base64(32 bytes)"
 ```
 
 ### 3. 客户端
@@ -95,7 +96,7 @@ npm run tauri build              # 出安装包
 ## 测试
 
 ```bash
-dotnet test Knot.slnx                              # 32 项服务端测试
+dotnet test Yunji.slnx                              # 32 项服务端测试
 cd client/src-tauri && cargo test --lib            # 6 项密码学/存储测试
 cd client && npm run build                         # 前端类型检查 + 构建
 ```
@@ -108,10 +109,10 @@ cd client && npm run build                         # 前端类型检查 + 构建
 | 项目 | 设计 |
 |---|---|
 | 身份 | seed(32B) → HKDF 派生 Ed25519 / X25519 / vault 三把密钥 |
-| 存储串 | `knot1 + Base58(0x01‖seed‖CRC32)`，约 55 字符 |
+| 存储串 | `yunji1 + Base58(0x01‖seed‖CRC32)`，约 55 字符 |
 | 登录 | 挑战-签名换 JWT，服务端只存公钥 |
 | 条目 | 每条独立 AES-256-GCM 密钥，OMK 派生 wrap key 包裹，AAD 绑定 item_id+type |
-| 邀请 | `kni1.org.secret.blob`，blob 内含 OMK，服务端只存 secret 的 SHA-256 |
+| 邀请 | `yji1.org.secret.blob`，blob 内含 OMK，服务端只存 secret 的 SHA-256 |
 | 换设备 | OMK 用身份公钥做 X25519 密封盒托管到服务端，服务端不可解 |
 | 附件 | AES-256-GCM(subkey(OMK,"blob"))，AAD=blob_id，服务端只存密文 |
 | 密钥轮换 | 移除成员后由创建者一键轮换：新 OMK 重封条目/附件，信封密封给现有成员；被移除者无法读取之后的内容 |

@@ -30,7 +30,7 @@ interface ArchiveAttachment extends Attachment {
   data: string
 }
 
-export interface KnotArchive {
+export interface YunjiArchive {
   format: string
   org: { name: string; keyVersion: number }
   exportedAt: string
@@ -116,7 +116,7 @@ export async function exportPlaintext(org: OrgRow): Promise<ExportResult | null>
     data: utf8ToB64(
       JSON.stringify(
         {
-          format: 'knot-markdown-v1',
+          format: 'yunji-markdown-v1',
           org: org.name,
           orgId: org.org_id,
           exportedAt: new Date().toISOString(),
@@ -133,7 +133,7 @@ export async function exportPlaintext(org: OrgRow): Promise<ExportResult | null>
 }
 
 interface CollectedArchive {
-  archive: KnotArchive
+  archive: YunjiArchive
   skipped: number
   locked: number
 }
@@ -204,7 +204,7 @@ async function collectArchive(org: OrgRow): Promise<CollectedArchive> {
 
   return {
     archive: {
-      format: 'knot-archive-v1',
+      format: 'yunji-archive-v1',
       org: { name: org.name, keyVersion: org.key_version },
       exportedAt: new Date().toISOString(),
       items: collected,
@@ -225,22 +225,22 @@ export async function exportArchive(org: OrgRow): Promise<ExportResult | null> {
 
   const target = await save({
     title: '保存加密归档',
-    defaultPath: `${safeFileName(org.name)}-${dateStamp()}.knotbak`,
-    filters: [{ name: 'Knot Archive', extensions: ['knotbak'] }],
+    defaultPath: `${safeFileName(org.name)}-${dateStamp()}.yunjibak`,
+    filters: [{ name: '云记归档', extensions: ['yunjibak'] }],
   })
   if (!target) return null
 
-  const wrapper = `KNOTBAK1\n${JSON.stringify({ orgId: org.org_id, sealed })}\n`
+  const wrapper = `YUNJIBAK1\n${JSON.stringify({ orgId: org.org_id, sealed })}\n`
   await invoke('save_file', { path: target, data: utf8ToB64(wrapper) })
   return { files: archive.items.length + archive.attachments.length, target: String(target) }
 }
 
 /** 读取并解密归档文件（不落盘）。 */
-export async function readArchiveFile(): Promise<{ archive: KnotArchive; orgId: string } | null> {
+export async function readArchiveFile(): Promise<{ archive: YunjiArchive; orgId: string } | null> {
   const picked = await open({
     multiple: false,
-    title: '选择 .knotbak 归档',
-    filters: [{ name: 'Knot Archive', extensions: ['knotbak'] }],
+    title: '选择 .yunjibak 归档',
+    filters: [{ name: '云记归档', extensions: ['yunjibak'] }],
   })
   const path = Array.isArray(picked) ? picked[0] : picked
   if (!path) return null
@@ -248,18 +248,18 @@ export async function readArchiveFile(): Promise<{ archive: KnotArchive; orgId: 
   const file = await invoke<{ name: string; size: number; data: string }>('read_file', { path })
   const text = b64ToText(file.data)
   const newline = text.indexOf('\n')
-  if (newline < 0 || text.slice(0, newline).trim() !== 'KNOTBAK1') {
-    throw new Error('不是有效的 Knot 归档文件')
+  if (newline < 0 || text.slice(0, newline).trim() !== 'YUNJIBAK1') {
+    throw new Error('不是有效的云记归档文件')
   }
   const headerLine = text.slice(newline + 1).split('\n')[0]
   const header = JSON.parse(headerLine) as { orgId: string; sealed: string }
   const json = await invoke<string>('archive_open', { orgId: header.orgId, data: header.sealed })
-  const archive = JSON.parse(b64ToText(json)) as KnotArchive
-  if (archive.format !== 'knot-archive-v1') throw new Error('归档版本不支持')
+  const archive = JSON.parse(b64ToText(json)) as YunjiArchive
+  if (archive.format !== 'yunji-archive-v1') throw new Error('归档版本不支持')
   return { archive, orgId: header.orgId }
 }
 
-export async function restoreArchive(archive: KnotArchive): Promise<string> {
+export async function restoreArchive(archive: YunjiArchive): Promise<string> {
   const created = await api.createOrg(`${archive.org.name}（导入）`.slice(0, 60))
   const omk = await invoke<string>('new_omk')
   const org: OrgRow = {
@@ -339,7 +339,7 @@ export async function restoreArchive(archive: KnotArchive): Promise<string> {
 
 /**
  * 可移植备份：用独立密码加密，任何账号拿到文件+密码都能恢复。
- * 文件格式：KNOTORG1\n + base64(密码加密的 JSON)
+ * 文件格式：YUNJIORG1\n + base64(密码加密的 JSON)
  */
 export async function exportPortableBackup(
   org: OrgRow,
@@ -353,14 +353,14 @@ export async function exportPortableBackup(
 
   const target = await save({
     title: '保存组织备份',
-    defaultPath: `${safeFileName(org.name)}-${dateStamp()}.knotorg`,
-    filters: [{ name: 'Knot Org Backup', extensions: ['knotorg'] }],
+    defaultPath: `${safeFileName(org.name)}-${dateStamp()}.yunjiorg`,
+    filters: [{ name: '云记组织备份', extensions: ['yunjiorg'] }],
   })
   if (!target) return null
 
   await invoke('save_file', {
     path: target,
-    data: utf8ToB64(`KNOTORG1\n${sealed}\n`),
+    data: utf8ToB64(`YUNJIORG1\n${sealed}\n`),
   })
 
   return { target: String(target), items: archive.items.length, skipped, locked }
@@ -368,13 +368,13 @@ export async function exportPortableBackup(
 
 /** 读取可移植备份并用密码解开（不落盘）。 */
 export async function readPortableBackup(): Promise<{
-  archive: KnotArchive
+  archive: YunjiArchive
   encrypted: string
 } | null> {
   const picked = await open({
     multiple: false,
-    title: '选择 .knotorg 组织备份',
-    filters: [{ name: 'Knot Org Backup', extensions: ['knotorg'] }],
+    title: '选择 .yunjiorg 组织备份',
+    filters: [{ name: '云记组织备份', extensions: ['yunjiorg'] }],
   })
   const path = Array.isArray(picked) ? picked[0] : picked
   if (!path) return null
@@ -382,17 +382,17 @@ export async function readPortableBackup(): Promise<{
   const file = await invoke<{ name: string; size: number; data: string }>('read_file', { path })
   const text = b64ToText(file.data)
   const newline = text.indexOf('\n')
-  if (newline < 0 || text.slice(0, newline).trim() !== 'KNOTORG1') {
+  if (newline < 0 || text.slice(0, newline).trim() !== 'YUNJIORG1') {
     throw new Error('不是有效的组织备份文件')
   }
   const encrypted = text.slice(newline + 1).trim()
-  return { archive: {} as KnotArchive, encrypted }
+  return { archive: {} as YunjiArchive, encrypted }
 }
 
 /** 用密码解开备份文件内容。 */
-export async function decryptPortableBackup(encrypted: string, password: string): Promise<KnotArchive> {
+export async function decryptPortableBackup(encrypted: string, password: string): Promise<YunjiArchive> {
   const json = await invoke<string>('backup_open', { password, data: encrypted })
-  const archive = JSON.parse(b64ToText(json)) as KnotArchive
-  if (archive.format !== 'knot-archive-v1') throw new Error('备份格式版本不支持')
+  const archive = JSON.parse(b64ToText(json)) as YunjiArchive
+  if (archive.format !== 'yunji-archive-v1') throw new Error('备份格式版本不支持')
   return archive
 }
