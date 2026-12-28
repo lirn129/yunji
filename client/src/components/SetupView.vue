@@ -6,6 +6,7 @@ import { useSession } from '../stores/session'
 import { errorMessage, normalizeServerUrl, platform, serverUrl, setServerUrl } from '../lib/api'
 
 const session = useSession()
+const appVersion = __APP_VERSION__
 const mode = ref<'create' | 'import'>('create')
 const identityInput = ref('')
 const busy = ref(false)
@@ -198,6 +199,7 @@ async function importIdentity() {
       <div class="brand-line">
         <span class="logo">云</span>
         <span class="wordmark">云记</span>
+        <span class="brand-version" title="云记版本">v{{ appVersion }}</span>
       </div>
 
       <h1>把想法记下来，<br />只属于你们。</h1>
@@ -416,6 +418,19 @@ async function importIdentity() {
   font-size: 15px;
   font-weight: 650;
   letter-spacing: 0.3px;
+}
+
+.brand-version {
+  margin-left: -6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(33, 28, 22, 0.06);
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
 }
 
 h1 {

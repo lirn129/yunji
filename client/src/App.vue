@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
+import { getVersion } from '@tauri-apps/api/app'
 import { save } from '@tauri-apps/plugin-dialog'
 import {
   Activity as ActivityIcon,
@@ -49,9 +50,15 @@ import IdentityQrDialog from './components/IdentityQrDialog.vue'
 import BackupDialog from './components/BackupDialog.vue'
 
 const session = useSession()
+const appVersion = ref(__APP_VERSION__)
 let feedTimer: number | undefined
 
 onMounted(() => {
+  void getVersion()
+    .then((value) => {
+      if (value) appVersion.value = value
+    })
+    .catch(() => undefined)
   applyListWidth()
   mobileQuery = window.matchMedia('(max-width: 900px)')
   isMobile.value = mobileQuery.matches
@@ -1130,6 +1137,7 @@ async function logout() {
         <div class="brand-text">
           <span class="brand-name">云记</span>
         </div>
+        <span class="brand-version" title="云记版本">v{{ appVersion }}</span>
       </div>
 
       <nav class="primary-nav">
@@ -2994,6 +3002,19 @@ h2 {
   font-size: 15px;
   font-weight: 700;
   letter-spacing: 0.2px;
+}
+
+.brand-version {
+  margin-left: -4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(33, 28, 22, 0.06);
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
 }
 
 

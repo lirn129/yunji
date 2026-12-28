@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import type { ItemRow, ItemScope, TodoEntry, TodoPayload } from '../lib/types'
 import { REPEAT_OPTIONS, nextOccurrence, normalizeRepeat } from '../lib/repeat'
 import { useSession } from '../stores/session'
@@ -35,6 +35,9 @@ function parse(payload: string): TodoPayload {
       })),
       pinned: parsed.pinned ?? false,
       editingLocked: parsed.editingLocked ?? false,
+      ...(parsed.tags ? { tags: parsed.tags } : {}),
+      conflictOf: parsed.conflictOf,
+      conflictAt: parsed.conflictAt,
     }
   } catch {
     return { title: '', items: [], pinned: false }
@@ -43,6 +46,9 @@ function parse(payload: string): TodoPayload {
 
 const draft = reactive<TodoPayload>(parse(props.item.payload))
 const scope = ref<ItemScope>(props.item.scope ?? 'org')
+/** 编辑器自己的同步基线：保存时只用它，不跟随 props.item 的最新 rev，避免旧草稿覆盖新版本 */
+const baseRev = ref(props.item.rev)
+const basePayload = ref(props.item.base_payload)
 const saved = ref(true)
 const confirming = ref(false)
 let timer: number | undefined
@@ -140,15 +146,46 @@ function scheduleSave() {
 
 async function flush() {
   const item: ItemRow = {
-    ...props.item,
+    item_id: props.item.item_id,
+    org_id: props.item.org_id,
+    item_type: props.item.item_type,
     payload: JSON.stringify(draft),
     scope: scope.value,
+    base_payload: basePayload.value,
+    locked: props.item.locked,
+    rev: baseRev.value,
     dirty: true,
+    deleted: false,
     updated_at: new Date().toISOString(),
   }
   await session.saveItem(item)
   saved.value = true
 }
+
+/**
+ * 同步结果回写时更新编辑器：
+ * - 内容与当前草稿一致：只是本地保存/推送成功的回显，推进基线；
+ * - 内容不同且本地没有待保存改动：载入远端或自动合并后的内容；
+ * - 内容不同但本地正在编辑：保留草稿和旧基线，稍后保存时由同步层做三方合并。
+ */
+watch(
+  () => [props.item.rev, props.item.payload, props.item.base_payload, props.item.scope] as const,
+  () => {
+    const incoming = parse(props.item.payload)
+    if (JSON.stringify(incoming) === JSON.stringify(draft)) {
+      baseRev.value = props.item.rev
+      basePayload.value = props.item.base_payload
+      if (props.item.scope) scope.value = props.item.scope
+      return
+    }
+    if (!saved.value) return
+    Object.assign(draft, incoming)
+    baseRev.value = props.item.rev
+    basePayload.value = props.item.base_payload
+    scope.value = props.item.scope ?? scope.value
+    saved.value = true
+  },
+)
 
 const {
   locked: editLocked,

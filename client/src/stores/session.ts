@@ -1448,11 +1448,12 @@ export const useSession = defineStore('session', {
         this.error = ''
         this.lastSyncAt = new Date().toLocaleTimeString()
         const parts = [`上行 ${result.pushed}`, `下行 ${result.pulled}`]
+        if (result.merged) parts.push(`自动合并 ${result.merged}`)
         if (result.conflicts) parts.push(`冲突 ${result.conflicts}`)
         if (result.denied) parts.push(`无权限 ${result.denied}`)
         if (result.undecrypted) parts.push(`无法解密 ${result.undecrypted}`)
         this.status =
-          result.pushed + result.pulled + result.conflicts + result.denied === 0
+          result.pushed + result.pulled + result.merged + result.conflicts + result.denied === 0
             ? '已是最新'
             : parts.join(' · ')
       } catch (error) {

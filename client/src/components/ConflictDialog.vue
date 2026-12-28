@@ -112,7 +112,7 @@ async function keepOriginal() {
 <template>
   <Modal title="合并冲突" size="lg" @close="emit('close')">
     <p class="tip">
-      另一台设备修改了这条内容，而你本地也有改动。选择一个版本，或保留两份。
+      其他成员或设备同时修改了同一处内容，自动合并未能解决。可以保留两份，或选择其中一个版本。
     </p>
 
     <p v-if="loading" class="hint">加载中…</p>
