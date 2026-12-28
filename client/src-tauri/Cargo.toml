@@ -1,6 +1,6 @@
 [package]
 name = "yunji"
-version = "0.3.0"
+version = "0.3.1"
 description = "云记 — 跨端加密记事与待办"
 authors = ["lirn"]
 license = "MIT"

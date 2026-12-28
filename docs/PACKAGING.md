@@ -2,14 +2,14 @@
 
 ## 已产出的安装包
 
-### v0.3.0（云记）
+### v0.3.1（云记）
 
 | 平台 | 产物 | 大小 | 说明 |
 |---|---|---|---|
-| Windows x64 | `Yunji_0.3.0_x64-setup.exe` | 5.8 MB | cargo-xwin 交叉编译 + NSIS（含 WebView2 引导） |
-| Debian/Ubuntu amd64 | `Yunji_0.3.0_amd64.deb` | 9.5 MB | 在 Debian 12 上原生构建 |
+| Windows x64 | `Yunji_0.3.1_x64-setup.exe` | 5.8 MB | cargo-xwin 交叉编译 + NSIS（含 WebView2 引导） |
+| Debian/Ubuntu amd64 | `Yunji_0.3.1_amd64.deb` | 9.5 MB | 在 Debian 12 上原生构建 |
 
-> 本版本安装包已上传到 Gitea Release `v0.3.0`（`lirn/yunji`）。
+> 本版本安装包已上传到 Gitea Release `v0.3.1`（`lirn/yunji`）。
 > Windows 安装包由 `makensis` 在 Linux 上通过 `cargo-xwin` 交叉打包；Linux 包在 Debian 12 本机构建。
 
 ### 历史版本（v0.2.5，Knot 品牌）
