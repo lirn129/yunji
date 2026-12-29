@@ -1,4 +1,5 @@
 using Yunji.Api.Infrastructure;
+using Yunji.Api.Services;
 using Yunji.Core.Entities;
 using Yunji.Data;
 using Microsoft.EntityFrameworkCore;
@@ -44,7 +45,7 @@ public static class CommentEndpoints
         return Results.Json(rows.Select(ToDto));
     }
 
-    private static async Task<IResult> PostAsync(string orgId, string itemId, CommentRequest req, YunjiDbContext db, HttpContext ctx, CancellationToken ct)
+    private static async Task<IResult> PostAsync(string orgId, string itemId, CommentRequest req, YunjiDbContext db, ChangeHub hub, HttpContext ctx, CancellationToken ct)
     {
         var accountId = ctx.User.AccountId();
         var me = await db.FindMembershipAsync(orgId, accountId);
@@ -75,10 +76,11 @@ public static class CommentEndpoints
         };
         db.ItemComments.Add(row);
         await db.SaveChangesAsync(ct);
+        hub.Publish(new ChangeEvent(orgId, 0, itemId, false, ctx.User.DeviceId(), "comment", row.Id));
         return Results.Json(ToDto(row), statusCode: 201);
     }
 
-    private static async Task<IResult> DeleteAsync(string orgId, string itemId, string commentId, YunjiDbContext db, HttpContext ctx, CancellationToken ct)
+    private static async Task<IResult> DeleteAsync(string orgId, string itemId, string commentId, YunjiDbContext db, ChangeHub hub, HttpContext ctx, CancellationToken ct)
     {
         var accountId = ctx.User.AccountId();
         var me = await db.FindMembershipAsync(orgId, accountId);
@@ -94,6 +96,7 @@ public static class CommentEndpoints
         row.DeletedAt ??= DateTime.UtcNow;
         row.Ciphertext = [];
         await db.SaveChangesAsync(ct);
+        hub.Publish(new ChangeEvent(orgId, 0, itemId, false, ctx.User.DeviceId(), "comment", row.Id));
         return Results.NoContent();
     }
 }

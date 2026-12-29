@@ -103,6 +103,25 @@ public static class AuthEndpoints
             .ToListAsync(ct);
         foreach (var rule in acls) rule.PrincipalId = replacement.Id;
 
+        // 把旧身份留下的内容归属一并迁移到新账号：否则普通成员轮换后会失去
+        // 自己条目的创建者权限（删除/管理 ACL），团队审计与评论也会显示成已停用账号。
+        await db.Items.Where(i => i.CreatedBy == oldAccountId)
+            .ExecuteUpdateAsync(s => s.SetProperty(i => i.CreatedBy, replacement.Id), ct);
+        await db.Items.Where(i => i.UpdatedBy == oldAccountId)
+            .ExecuteUpdateAsync(s => s.SetProperty(i => i.UpdatedBy, replacement.Id), ct);
+        await db.ItemVersions.Where(v => v.ActorId == oldAccountId)
+            .ExecuteUpdateAsync(s => s.SetProperty(v => v.ActorId, replacement.Id), ct);
+        await db.ItemAudits.Where(a => a.ActorId == oldAccountId)
+            .ExecuteUpdateAsync(s => s.SetProperty(a => a.ActorId, replacement.Id), ct);
+        await db.ItemComments.Where(c => c.AuthorId == oldAccountId)
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.AuthorId, replacement.Id), ct);
+        await db.Blobs.Where(b => b.CreatedBy == oldAccountId)
+            .ExecuteUpdateAsync(s => s.SetProperty(b => b.CreatedBy, replacement.Id), ct);
+        await db.OrgInvites.Where(i => i.CreatedBy == oldAccountId)
+            .ExecuteUpdateAsync(s => s.SetProperty(i => i.CreatedBy, replacement.Id), ct);
+        await db.ItemAcls.Where(r => r.UpdatedBy == oldAccountId)
+            .ExecuteUpdateAsync(s => s.SetProperty(r => r.UpdatedBy, replacement.Id), ct);
+
         // 旧身份的密钥环、刷新令牌与设备全部失效
         await db.AccountKeyrings.Where(k => k.AccountId == oldAccountId).ExecuteDeleteAsync(ct);
         var tokens = await db.RefreshTokens.Where(t => t.AccountId == oldAccountId && !t.Revoked).ToListAsync(ct);

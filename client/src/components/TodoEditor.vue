@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import type { ItemRow, ItemScope, TodoEntry, TodoPayload } from '../lib/types'
+import type { ItemRow, ItemScope, OrgDetail, TodoEntry, TodoPayload } from '../lib/types'
 import { REPEAT_OPTIONS, nextOccurrence, normalizeRepeat } from '../lib/repeat'
 import { useSession } from '../stores/session'
-import { formatMetaTime, loadItemMeta } from '../lib/meta'
+import { formatMetaTime, loadItemMeta, loadOrgMembers } from '../lib/meta'
+import { sortMembers } from '../lib/members'
 import { useEditLock } from '../lib/editLock'
 import ItemPermissions from './ItemPermissions.vue'
 import ItemHistory from './ItemHistory.vue'
 import CommentPanel from './CommentPanel.vue'
 import ActionSheet from './ActionSheet.vue'
-import { CalendarClock, EyeOff, GitMerge, Globe, History, KeyRound, Lock, MessageSquare, MoreHorizontal, Pin, ShieldCheck, Trash2, Unlock } from 'lucide-vue-next'
+import { CalendarClock, EyeOff, GitMerge, Globe, History, KeyRound, Lock, MessageSquare, MoreHorizontal, Pin, ShieldCheck, Trash2, Unlock, Users } from 'lucide-vue-next'
 import PasswordMenu from './PasswordMenu.vue'
 import LockConfirm from './LockConfirm.vue'
 import ConflictDialog from './ConflictDialog.vue'
@@ -32,6 +33,7 @@ function parse(payload: string): TodoPayload {
         ...entry,
         due: normalizeDue(entry.due),
         repeat: normalizeRepeat(entry.repeat),
+        assignee: entry.assignee ?? '',
       })),
       pinned: parsed.pinned ?? false,
       editingLocked: parsed.editingLocked ?? false,
@@ -62,6 +64,21 @@ const showSheet = ref(false)
 /** 手机端每行待办的「截止/重复」默认收起，按需展开。 */
 const expandedMeta = ref<Record<string, boolean>>({})
 const titleRef = ref<HTMLTextAreaElement | null>(null)
+const members = ref<OrgDetail['members']>([])
+
+function memberName(accountId: string): string {
+  const member = members.value.find((m) => m.accountId === accountId)
+  return member?.displayName || `${accountId.slice(0, 6)}…`
+}
+
+function isKnownMember(accountId: string): boolean {
+  return members.value.some((m) => m.accountId === accountId)
+}
+
+function memberNameIncludingLeaver(accountId: string): string {
+  const name = memberName(accountId)
+  return isKnownMember(accountId) ? name : `${name}（已离开）`
+}
 
 function resizeTitle() {
   const element = titleRef.value
@@ -82,7 +99,12 @@ function focusFirstTodo() {
 onMounted(resizeTitle)
 
 function metaVisible(entry: TodoEntry): boolean {
-  return Boolean(expandedMeta.value[entry.id]) || Boolean(entry.due) || normalizeRepeat(entry.repeat) !== 'none'
+  return (
+    Boolean(expandedMeta.value[entry.id]) ||
+    Boolean(entry.due) ||
+    Boolean(entry.assignee) ||
+    normalizeRepeat(entry.repeat) !== 'none'
+  )
 }
 
 function toggleMeta(entry: TodoEntry) {
@@ -218,7 +240,7 @@ function addItem() {
     requestUnlock()
     return
   }
-  draft.items.push({ id: crypto.randomUUID(), text: '', done: false, due: null })
+  draft.items.push({ id: crypto.randomUUID(), text: '', done: false, due: null, assignee: '' })
   scheduleSave()
 }
 
@@ -256,7 +278,11 @@ async function remove() {
 onMounted(async () => {
   const org = session.currentOrg
   if (!org) return
-  const meta = await loadItemMeta(org.org_id, props.item.item_id, props.item.updated_at)
+  const [meta, list] = await Promise.all([
+    loadItemMeta(org.org_id, props.item.item_id, props.item.updated_at),
+    loadOrgMembers(org.org_id).catch(() => [] as OrgDetail['members']),
+  ])
+  members.value = sortMembers(list)
   const who = meta.author ? `最后由 ${meta.author} 修改` : '最后修改'
   metaLine.value = `${who} · ${formatMetaTime(meta.updatedAt)}`
 })
@@ -374,15 +400,29 @@ onBeforeUnmount(() => {
           @input="scheduleSave"
           @beforeinput="blockEdit"
         />
+        <span v-if="entry.assignee" class="assignee-chip" :title="`负责人：${memberNameIncludingLeaver(entry.assignee)}`">
+          <Users :size="12" />
+          {{ entry.assignee === session.identity?.account_id ? '我负责' : memberName(entry.assignee) }}
+        </span>
         <button
           class="meta-toggle"
           :class="{ on: metaVisible(entry) }"
-          title="截止时间与重复"
+          title="负责人、截止时间与重复"
           @click="toggleMeta(entry)"
         >
           <CalendarClock :size="15" />
         </button>
         <div v-show="metaVisible(entry)" class="todo-meta">
+          <span class="meta-label">负责人</span>
+          <select v-model="entry.assignee" class="assignee-select" :disabled="readOnly" @change="scheduleSave">
+            <option value="">未指派</option>
+            <option v-if="entry.assignee && !isKnownMember(entry.assignee)" :value="entry.assignee">
+              {{ memberNameIncludingLeaver(entry.assignee) }}
+            </option>
+            <option v-for="member in members" :key="member.accountId" :value="member.accountId">
+              {{ member.displayName || `${member.accountId.slice(0, 6)}…` }}{{ member.accountId === session.identity?.account_id ? '（我）' : '' }}
+            </option>
+          </select>
           <span class="meta-label">截止</span>
           <input v-model="entry.due" type="datetime-local" class="due" :disabled="readOnly" @change="scheduleSave" />
           <span class="meta-label">重复</span>
@@ -632,6 +672,41 @@ onBeforeUnmount(() => {
 .meta-label {
   font-size: 11px;
   color: var(--text-faint);
+}
+
+.assignee-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 140px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+}
+
+.assignee-select {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-soft);
+  font-size: 12px;
+  border-radius: 6px;
+  padding: 3px 4px;
+  max-width: 150px;
+}
+
+.assignee-select:hover:not(:disabled) {
+  border-color: var(--border);
+}
+
+.assignee-select:focus {
+  border-color: var(--accent);
+  outline: none;
 }
 
 .todo:hover {

@@ -25,13 +25,16 @@ import {
   Settings2,
   ShieldAlert,
   Trash2,
+  UserCheck,
   UserPlus,
   Users,
 } from 'lucide-vue-next'
 import { useSession } from './stores/session'
 import { api, errorMessage, platform, serverUrl, setServerUrl } from './lib/api'
+import { loadActivity, type DecryptedActivity } from './lib/activity'
 import { exportArchive, exportPlaintext } from './lib/export'
 import { sortMembers } from './lib/members'
+import { notifyLocal } from './lib/reminders'
 import { ACCENTS, prefs, setAccent, setDensity } from './lib/appearance'
 import QRCode from 'qrcode'
 import type { InviteRow, ItemRow, OrgDetail, TodoView } from './lib/types'
@@ -87,6 +90,11 @@ onBeforeUnmount(() => {
 
 watch(
   () => session.lastSyncAt,
+  () => void refreshFeedBadge(),
+)
+
+watch(
+  () => session.commentEvent,
   () => void refreshFeedBadge(),
 )
 
@@ -260,13 +268,23 @@ function isEditLocked(item: ItemRow): boolean {
   return parsePayload(item).editingLocked === true
 }
 
+function assigneeName(accountId?: string | null): string {
+  if (!accountId) return ''
+  if (accountId === session.identity?.account_id) return '我'
+  return session.presenceNames[accountId] || `${accountId.slice(0, 6)}…`
+}
+
 function searchable(item: ItemRow): string {
   const parsed = parsePayload(item) as {
     title?: string
     body?: string
-    items?: Array<{ text: string }>
+    items?: Array<{ text: string; assignee?: string | null }>
   }
-  return [parsed.title ?? '', parsed.body ?? '', ...(parsed.items ?? []).map((i) => i.text)]
+  return [
+    parsed.title ?? '',
+    parsed.body ?? '',
+    ...(parsed.items ?? []).flatMap((i) => [i.text, assigneeName(i.assignee)]),
+  ]
     .join(' ')
     .toLowerCase()
 }
@@ -285,11 +303,19 @@ const filteredItems = computed(() => {
 })
 
 function previewOf(item: ItemRow): string {
-  const parsed = parsePayload(item) as { body?: string; items?: Array<{ text: string; done: boolean }> }
+  const parsed = parsePayload(item) as {
+    body?: string
+    items?: Array<{ text: string; done: boolean; assignee?: string | null }>
+  }
   if (item.item_type === 'todo') {
     const list = parsed.items ?? []
     const left = list.filter((i) => !i.done).length
-    return list.length === 0 ? '空清单' : `剩余 ${left} / 共 ${list.length}`
+    if (list.length === 0) return '空清单'
+    const assignees = Array.from(new Set(list.map((i) => assigneeName(i.assignee)).filter(Boolean)))
+    const suffix = assignees.length
+      ? ` · 负责人 ${assignees.slice(0, 2).join('、')}${assignees.length > 2 ? '…' : ''}`
+      : ''
+    return `剩余 ${left} / 共 ${list.length}${suffix}`
   }
   const plain = (parsed.body ?? '')
     .replace(/<[^>]+>/g, ' ')
@@ -319,6 +345,16 @@ function dueLabel(todo: TodoView): string {
 /** 列表超过 120 条才启用虚拟滚动，避免小列表出现空白。 */
 const virtualize = computed(() => filteredItems.value.length > 120)
 
+const onlyAssignedToMe = ref(false)
+const assignedToMeCount = computed(
+  () => session.allTodos.filter((t) => t.entry.assignee === session.identity?.account_id).length,
+)
+const visibleTodos = computed(() =>
+  onlyAssignedToMe.value
+    ? session.allTodos.filter((t) => t.entry.assignee === session.identity?.account_id)
+    : session.allTodos,
+)
+
 const todoGroups = computed(() => {
   const now = Date.now()
   const start = new Date()
@@ -333,7 +369,7 @@ const todoGroups = computed(() => {
     { key: 'none', label: '无日期', rows: [] },
   ]
 
-  for (const todo of session.allTodos) {
+  for (const todo of visibleTodos.value) {
     if (todo.dueTs === null) groups[3].rows.push(todo)
     else if (todo.dueTs <= now) groups[0].rows.push(todo)
     else if (todo.dueTs < endToday) groups[1].rows.push(todo)
@@ -1048,15 +1084,42 @@ function onOrgSheetAction(key: string) {
   }
 }
 
+const activityNotifyKey = () => `yunji.activity-notified:${session.server}`
+
+/** 对新的 @我 / 指派给我的动态发本地通知；首次使用只建立基线不补发历史。 */
+async function notifyActivity(entries: DecryptedActivity[]) {
+  const me = session.identity?.account_id
+  if (!me) return
+  const key = activityNotifyKey()
+  const raw = localStorage.getItem(key)
+  const seen = new Set<string>(raw ? (JSON.parse(raw) as string[]) : [])
+  const firstRun = raw === null
+  for (const entry of entries) {
+    const id = `${entry.kind}:${entry.id}`
+    if (seen.has(id)) continue
+    seen.add(id)
+    if (firstRun || (!entry.mentionsMe && !entry.assignmentsToMe)) continue
+    if (entry.mentionsMe) {
+      await notifyLocal(`${entry.actorName} 在评论中提到了你`, `${entry.orgName} · ${entry.summary}`)
+    }
+    if (entry.assignmentsToMe) {
+      await notifyLocal(`${entry.actorName} 把待办指派给你`, `${entry.orgName} · ${entry.summary}`)
+    }
+  }
+  localStorage.setItem(key, JSON.stringify([...seen].slice(-300)))
+}
+
 async function refreshFeedBadge() {
   if (!session.currentOrgId && session.orgs.length === 0) {
     feedUnread.value = 0
     return
   }
+  if (!session.identity || session.orgs.length === 0) return
   try {
-    const res = await api.activity(30)
+    const entries = await loadActivity(session.orgs, session.displayName, 30, session.identity.account_id)
     const seen = Number(localStorage.getItem(`yunji-feed-last-seen:${session.server}`) || 0)
-    feedUnread.value = res.data.filter((entry) => entry.createdAtMs > seen).length
+    feedUnread.value = entries.filter((entry) => entry.createdAtMs > seen).length
+    await notifyActivity(entries)
   } catch {
     // 离线或未登录时保留上次角标
   }
@@ -1250,6 +1313,16 @@ async function logout() {
             </span>
           </button>
         </div>
+        <button
+          class="assignee-filter"
+          :class="{ active: onlyAssignedToMe }"
+          :title="onlyAssignedToMe ? '显示全部待办' : '只看指派给我的待办'"
+          @click="onlyAssignedToMe = !onlyAssignedToMe"
+        >
+          <UserCheck :size="13" />
+          我负责的
+          <span class="scope-count">{{ assignedToMeCount }}</span>
+        </button>
       </div>
 
       <div class="todos-view">
@@ -1275,14 +1348,21 @@ async function logout() {
               </span>
               <span class="todo-meta">{{ todo.orgName }} · {{ todo.itemTitle || '待办清单' }}</span>
             </span>
+            <span
+              v-if="todo.entry.assignee"
+              class="todo-assignee"
+              :class="{ me: todo.entry.assignee === session.identity?.account_id }"
+            >
+              {{ todo.entry.assignee === session.identity?.account_id ? '我负责' : '已指派' }}
+            </span>
             <span class="todo-due" :class="{ overdue: group.key === 'overdue' }">{{ dueLabel(todo) }}</span>
           </button>
         </div>
         <EmptyState
-          v-if="session.allTodos.length === 0"
+          v-if="visibleTodos.length === 0"
           variant="todos"
-          title="没有未完成的待办"
-          hint="在笔记里添加待办，或新建一个待办清单"
+          :title="onlyAssignedToMe ? '没有指派给我的待办' : '没有未完成的待办'"
+          :hint="onlyAssignedToMe ? '在待办里把负责人设为自己，或关闭「我负责的」筛选' : '在笔记里添加待办，或新建一个待办清单'"
         />
       </div>
 
@@ -3230,6 +3310,50 @@ h2 {
 
 .scope-row {
   padding: 0 16px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.assignee-filter {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--text-soft);
+  font-size: 11.5px;
+  background: transparent;
+}
+
+.assignee-filter:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.assignee-filter.active {
+  background: var(--accent-soft);
+  border-color: transparent;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.todo-assignee {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--bg-soft);
+  color: var(--text-faint);
+  border: 1px solid var(--border);
+}
+
+.todo-assignee.me {
+  background: var(--accent-soft);
+  border-color: transparent;
+  color: var(--accent);
 }
 
 .scope-tabs {

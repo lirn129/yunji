@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { AtSign, MessageSquare, Send, Trash2, X } from 'lucide-vue-next'
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { AtSign, MessageSquare, RefreshCw, Send, Trash2, X } from 'lucide-vue-next'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, errorMessage } from '../lib/api'
 import { loadComments, postComment, type CommentThreadItem } from '../lib/comments'
 import type { ItemRow, OrgDetail } from '../lib/types'
@@ -17,6 +17,7 @@ const members = ref<OrgDetail['members']>([])
 const draft = ref('')
 const sending = ref(false)
 const input = ref<HTMLTextAreaElement | null>(null)
+let refreshTimer: number | undefined
 
 const meId = computed(() => session.identity?.account_id ?? '')
 const canModerate = computed(() => session.currentOrg?.role === 'owner' || session.currentOrg?.role === 'admin')
@@ -73,11 +74,13 @@ function when(iso: string): string {
   return Number.isNaN(date.getTime()) ? iso : date.toLocaleString()
 }
 
-async function load() {
+async function load(silent = false) {
   const org = session.currentOrg
   if (!org) return
-  loading.value = true
-  error.value = ''
+  if (!silent) {
+    loading.value = true
+    error.value = ''
+  }
   try {
     const [thread, detail] = await Promise.all([
       loadComments(org, props.item.item_id, props.item.scope ?? 'org'),
@@ -86,9 +89,9 @@ async function load() {
     comments.value = thread
     members.value = detail.data.members
   } catch (e) {
-    error.value = errorMessage(e)
+    if (!silent) error.value = errorMessage(e)
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
 }
 
@@ -129,7 +132,24 @@ function onKeydown(event: KeyboardEvent) {
   }
 }
 
-onMounted(load)
+watch(
+  () => session.commentEvent,
+  (event) => {
+    const org = session.currentOrg
+    if (!event || !org || event.orgId !== org.org_id || event.itemId !== props.item.item_id) return
+    void load(true)
+  },
+)
+
+onMounted(() => {
+  void load()
+  // SSE 断线时的兜底轮询；正常情况由服务端评论事件即时刷新
+  refreshTimer = window.setInterval(() => {
+    if (document.visibilityState === 'visible' && !sending.value) void load(true)
+  }, 15000)
+})
+
+onBeforeUnmount(() => window.clearInterval(refreshTimer))
 </script>
 
 <template>
@@ -137,7 +157,10 @@ onMounted(load)
     <div class="dlg dlg-lg">
       <div class="dlg-head">
         <h3 class="dlg-title"><MessageSquare :size="16" /> 讨论</h3>
-        <button class="dlg-close" title="关闭" @click="emit('close')"><X :size="16" /></button>
+        <div class="head-actions">
+          <button class="dg-ghost" title="刷新评论" @click="load(true)"><RefreshCw :size="13" /></button>
+          <button class="dlg-close" title="关闭" @click="emit('close')"><X :size="16" /></button>
+        </div>
       </div>
 
       <p class="tip">评论与正文一样端到端加密，只有组织成员能读。用 @名字 可以提醒对方。</p>
@@ -206,6 +229,28 @@ onMounted(load)
   color: var(--text-faint);
   line-height: 1.7;
   margin: 8px 0 10px;
+}
+
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.dg-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--text-soft);
+}
+
+.dg-ghost:hover {
+  background: var(--bg-hover);
+  color: var(--text);
 }
 
 .thread {

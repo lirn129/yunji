@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { api, serverUrl } from './api'
 import { utf8ToB64, b64ToText } from './files'
 import { omkChain } from './orgkeys'
-import type { AuditChange, AuditRecord, ItemRow, NotePayload, OrgRow, TodoEntry, TodoPayload } from './types'
+import type { AssigneeChange, AuditChange, AuditRecord, ItemRow, NotePayload, OrgRow, TodoEntry, TodoPayload } from './types'
 
 function clip(text: string, limit = 160): string {
   const flat = text.replace(/\s+/g, ' ').trim()
@@ -51,6 +51,8 @@ function entryLabel(entry: TodoEntry): string {
   return entry.text?.trim() || '未命名待办'
 }
 
+
+
 function diffTodo(before: TodoPayload, after: TodoPayload): AuditChange[] {
   const changes: AuditChange[] = []
 
@@ -70,6 +72,7 @@ function diffTodo(before: TodoPayload, after: TodoPayload): AuditChange[] {
   const undone: string[] = []
   const edited: string[] = []
   const rescheduled: string[] = []
+  const reassigned: AssigneeChange[] = []
 
   for (const [id, entry] of afterMap) {
     const old = beforeMap.get(id)
@@ -81,11 +84,15 @@ function diffTodo(before: TodoPayload, after: TodoPayload): AuditChange[] {
     if ((old.text ?? '') !== (entry.text ?? '')) {
       edited.push(`${clip(old.text ?? '', 40)} → ${clip(entry.text ?? '', 40)}`)
     }
+    if ((old.assignee ?? '') !== (entry.assignee ?? '')) {
+      reassigned.push({ item: entryLabel(entry), before: old.assignee || null, after: entry.assignee || null })
+    }
   }
 
   if (done.length) changes.push({ field: '完成', added: done })
   if (undone.length) changes.push({ field: '取消完成', added: undone })
   if (rescheduled.length) changes.push({ field: '改期', added: rescheduled })
+  if (reassigned.length) changes.push({ field: '负责人', assigneeChanges: reassigned })
   if (edited.length) changes.push({ field: '修改待办文本', added: edited })
 
   if (Boolean(before.pinned) !== Boolean(after.pinned)) {

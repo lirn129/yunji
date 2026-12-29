@@ -76,13 +76,33 @@ export async function ensureNotificationPermission(): Promise<boolean> {
   return permission
 }
 
+/** 发送本地系统通知（桌面托盘 / 移动端前台）；无权限时静默跳过。 */
+export async function notifyLocal(title: string, body: string): Promise<void> {
+  if (!(await ensureNotificationPermission())) return
+  try {
+    sendNotification({ title, body })
+  } catch {
+    // 未打包的 macOS 等环境可能没有通知权限
+  }
+}
+
 /**
  * 找出刚到期且未提醒过的待办：发系统通知 + 写入提醒中心日志。
  */
-export async function fireDueReminders(todos: TodoView[]): Promise<ReminderLogEntry[]> {
+export async function fireDueReminders(
+  todos: TodoView[],
+  meAccountId = '',
+): Promise<ReminderLogEntry[]> {
   const now = Date.now()
   const notified = loadNotified()
-  const due = todos.filter((t) => !t.entry.done && t.dueTs !== null && t.dueTs <= now)
+  // 有负责人时只提醒负责人；未指派的待办保持原有行为
+  const due = todos.filter(
+    (t) =>
+      !t.entry.done &&
+      t.dueTs !== null &&
+      t.dueTs <= now &&
+      (!t.entry.assignee || !meAccountId || t.entry.assignee === meAccountId),
+  )
 
   const fresh = due.filter((t) => !notified.has(notifiedKey(t)))
   if (fresh.length === 0) return []

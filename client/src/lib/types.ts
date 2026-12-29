@@ -38,6 +38,8 @@ export interface TodoEntry {
   done: boolean
   due?: string | null
   repeat?: 'none' | 'daily' | 'weekdays' | 'weekly' | 'monthly'
+  /** 负责人账号 ID（空字符串表示未指派） */
+  assignee?: string | null
 }
 
 export interface Attachment {
@@ -161,6 +163,12 @@ export interface AuditEntry {
   ciphertext: string
 }
 
+export interface AssigneeChange {
+  item: string
+  before?: string | null
+  after?: string | null
+}
+
 export interface AuditChange {
   field: string
   before?: string
@@ -168,6 +176,8 @@ export interface AuditChange {
   added?: string[]
   removed?: string[]
   note?: string
+  /** 负责人变更保存账号 ID，展示时再解析为当前成员昵称 */
+  assigneeChanges?: AssigneeChange[]
 }
 
 export interface AuditRecord {

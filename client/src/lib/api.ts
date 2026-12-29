@@ -1,9 +1,15 @@
 import { invoke } from '@tauri-apps/api/core'
 
 const SERVER_KEY = 'yunji.server'
-const TOKEN_KEY = 'yunji.token'
-const REFRESH_KEY = 'yunji.refresh'
 const DEVICE_KEY = 'yunji.device'
+
+// 旧版本把令牌存在 localStorage；现在令牌只保存在 Rust 进程内存中
+try {
+  localStorage.removeItem('yunji.token')
+  localStorage.removeItem('yunji.refresh')
+} catch {
+  // 非浏览器环境（测试）忽略
+}
 
 export const DEFAULT_SERVER =
   (import.meta.env.VITE_YUNJI_DEFAULT_SERVER as string | undefined) ||
@@ -43,10 +49,7 @@ export function serverUrl(): string {
 
 export function setServerUrl(url: string) {
   localStorage.setItem(SERVER_KEY, url.trim().replace(/\/+$/, ''))
-  accessToken = null
-  refreshToken = null
-  localStorage.removeItem(TOKEN_KEY)
-  localStorage.removeItem(REFRESH_KEY)
+  clearTokens()
 }
 
 export function deviceId(): string {
@@ -75,21 +78,8 @@ export function setReauthHandler(handler: ReauthHandler | null) {
   reauthHandler = handler
 }
 
-let accessToken: string | null = localStorage.getItem(TOKEN_KEY)
-let refreshToken: string | null = localStorage.getItem(REFRESH_KEY)
-
-function setTokens(access: string, refresh: string) {
-  accessToken = access
-  refreshToken = refresh
-  localStorage.setItem(TOKEN_KEY, access)
-  localStorage.setItem(REFRESH_KEY, refresh)
-}
-
 export function clearTokens() {
-  accessToken = null
-  refreshToken = null
-  localStorage.removeItem(TOKEN_KEY)
-  localStorage.removeItem(REFRESH_KEY)
+  void invoke('tokens_clear').catch(() => undefined)
 }
 
 interface RequestOptions {
@@ -109,13 +99,13 @@ export async function request<T = unknown>(path: string, options: RequestOptions
   const { method = 'GET', body, headers = {}, auth = true, retryOn401 = true } = options
   const finalHeaders: Record<string, string> = { ...headers }
   if (body !== undefined) finalHeaders['Content-Type'] = 'application/json'
-  if (auth && accessToken) finalHeaders.Authorization = `Bearer ${accessToken}`
 
   const response = await invoke<{ status: number; body: string }>('http_request', {
     method,
     url: serverUrl() + path,
     body: body === undefined ? null : JSON.stringify(body),
     headers: finalHeaders,
+    useAuth: auth,
   })
 
   if (response.status === 401 && auth && retryOn401) {
@@ -136,26 +126,21 @@ export async function request<T = unknown>(path: string, options: RequestOptions
 }
 
 async function tryRefresh(): Promise<boolean> {
-  if (!refreshToken) return false
   try {
-    const res = await invoke<{ status: number; body: string }>('http_request', {
-      method: 'POST',
-      url: serverUrl() + '/v1/auth/refresh',
-      body: JSON.stringify({ refreshToken }),
-      headers: { 'Content-Type': 'application/json' },
-    })
-    if (res.status >= 400) return false
-    const data = JSON.parse(res.body) as { accessToken: string; refreshToken: string }
-    setTokens(data.accessToken, data.refreshToken)
-    return true
+    return await invoke<boolean>('tokens_refresh')
   } catch {
     return false
   }
 }
 
-export interface SessionResult {
+interface VerifyResponse {
   accessToken: string
   refreshToken: string
+  expiresIn: number
+  account: { id: string; displayName: string | null }
+}
+
+export interface SessionResult {
   expiresIn: number
   account: { id: string; displayName: string | null }
 }
@@ -174,7 +159,7 @@ export async function login(
     auth: false,
   })
   const signature = await sign(challenge.data.challengeId, challenge.data.nonce)
-  const verified = await request<SessionResult>('/v1/auth/verify', {
+  const verified = await request<VerifyResponse>('/v1/auth/verify', {
     method: 'POST',
     auth: false,
     body: {
@@ -186,8 +171,13 @@ export async function login(
       publicKey,
     },
   })
-  setTokens(verified.data.accessToken, verified.data.refreshToken)
-  return verified.data
+  // 令牌交给 Rust 侧内存保存；页面只拿到账号信息
+  await invoke('tokens_set', {
+    server: serverUrl(),
+    access: verified.data.accessToken,
+    refresh: verified.data.refreshToken,
+  })
+  return { expiresIn: verified.data.expiresIn, account: verified.data.account }
 }
 
 export const api = {
@@ -319,13 +309,8 @@ export const api = {
     request(`/v1/orgs/${orgId}/members/${accountId}`, { method: 'PATCH', body: { role } }),
 }
 
-export function getAccessToken(): string | null {
-  return accessToken
-}
-
 /** 附件密文上传（二进制经 Rust 转发）。 */
 export async function uploadBlob(orgId: string, blobId: string, sealedB64: string): Promise<void> {
-  const token = accessToken ?? ''
   const res = await invoke<{ status: number; data: string }>('http_binary', {
     method: 'POST',
     url: `${serverUrl()}/v1/orgs/${orgId}/blobs`,
@@ -333,20 +318,20 @@ export async function uploadBlob(orgId: string, blobId: string, sealedB64: strin
     headers: {
       'Content-Type': 'application/octet-stream',
       'X-Blob-Id': blobId,
-      Authorization: `Bearer ${token}`,
     },
+    useAuth: true,
   })
   if (res.status >= 400) throw new ApiError(res.status, 'blob_upload', `附件上传失败（${res.status}）`)
 }
 
 /** 下载附件密文，返回 Base64。 */
 export async function downloadBlob(orgId: string, blobId: string): Promise<string> {
-  const token = accessToken ?? ''
   const res = await invoke<{ status: number; data: string }>('http_binary', {
     method: 'GET',
     url: `${serverUrl()}/v1/orgs/${orgId}/blobs/${blobId}`,
     body: null,
-    headers: { Authorization: `Bearer ${token}` },
+    headers: {},
+    useAuth: true,
   })
   if (res.status >= 400) throw new ApiError(res.status, 'blob_download', `附件下载失败（${res.status}）`)
   return res.data

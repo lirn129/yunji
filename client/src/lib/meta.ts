@@ -9,7 +9,7 @@ interface OrgMembersCache {
 const memberCache = new Map<string, OrgMembersCache>()
 const META_TTL = 60_000
 
-async function getMembers(orgId: string): Promise<OrgDetail['members']> {
+export async function loadOrgMembers(orgId: string): Promise<OrgDetail['members']> {
   const cached = memberCache.get(orgId)
   if (cached && Date.now() - cached.at < META_TTL) return cached.members
   const detail = await api.orgDetail(orgId)
@@ -25,7 +25,7 @@ export interface ItemMeta {
 /** 读取条目的最后修改人与时间（服务端元数据，失败时回退到本地时间）。 */
 export async function loadItemMeta(orgId: string, itemId: string, fallbackAt: string): Promise<ItemMeta> {
   try {
-    const [item, members] = await Promise.all([api.getItem(orgId, itemId), getMembers(orgId)])
+    const [item, members] = await Promise.all([api.getItem(orgId, itemId), loadOrgMembers(orgId)])
     const accountId = item.data.updatedBy ?? ''
     const member = members.find((m) => m.accountId === accountId)
     return {

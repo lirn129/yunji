@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { open, save } from '@tauri-apps/plugin-dialog'
 import type { Attachment, ItemRow, ItemScope, NotePayload } from '../lib/types'
 import { api, downloadBlob, errorMessage, uploadBlob } from '../lib/api'
+import { openAttachment, sealAttachment } from '../lib/blobCrypto'
 import { b64ToBlobUrl, formatSize, isImageMime, mimeFromName } from '../lib/files'
 import { useSession } from '../stores/session'
 import { formatMetaTime, loadItemMeta } from '../lib/meta'
@@ -232,7 +233,7 @@ async function loadThumb(attachment: Attachment) {
   if (!isImageMime(mime)) return
   try {
     const sealed = await downloadBlob(org.org_id, attachment.id)
-    const plain = await invoke<string>('open_blob', { omk: org.omk, blobId: attachment.id, data: sealed })
+    const plain = await openAttachment(org, scope.value, attachment.id, sealed)
     thumbs[attachment.id] = b64ToBlobUrl(plain, mime)
   } catch {
     // 解密失败或网络异常时显示占位
@@ -261,7 +262,7 @@ async function addAttachment() {
   try {
     const file = await invoke<{ name: string; size: number; data: string }>('read_file', { path })
     const id = crypto.randomUUID()
-    const sealed = await invoke<string>('seal_blob', { omk: org.omk, blobId: id, data: file.data })
+    const sealed = await sealAttachment(org, scope.value, id, file.data)
     await uploadBlob(org.org_id, id, sealed)
 
     draft.attachments = [
@@ -281,7 +282,7 @@ async function saveAttachmentToDisk(attachment: Attachment): Promise<void> {
   const org = session.currentOrg
   if (!org) return
   const sealed = await downloadBlob(org.org_id, attachment.id)
-  const plain = await invoke<string>('open_blob', { omk: org.omk, blobId: attachment.id, data: sealed })
+  const plain = await openAttachment(org, scope.value, attachment.id, sealed)
   const target = await save({ defaultPath: attachment.name })
   if (!target) return
   await invoke('save_file', { path: target, data: plain })

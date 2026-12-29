@@ -30,6 +30,20 @@ public class IdentityRotationTests(ApiFactory factory) : IClassFixture<ApiFactor
         var orgId = created.RootElement.GetProperty("id").GetString()!;
         var itemId = Guid.NewGuid().ToString();
         await oldHttp.PutJsonAsync($"/v1/orgs/{orgId}/items/{itemId}", Body(), 0);
+        var auditId = Guid.NewGuid().ToString();
+        var audit = await oldHttp.PostAsJsonAsync($"/v1/orgs/{orgId}/items/{itemId}/audit", new
+        {
+            id = auditId,
+            ciphertext = Convert.ToBase64String(Encoding.UTF8.GetBytes("audit-record-0123456789")),
+        });
+        audit.EnsureSuccessStatusCode();
+        var commentId = Guid.NewGuid().ToString();
+        var comment = await oldHttp.PostAsJsonAsync($"/v1/orgs/{orgId}/items/{itemId}/comments", new
+        {
+            id = commentId,
+            ciphertext = Convert.ToBase64String(Encoding.UTF8.GetBytes("comment-body-0123456789")),
+        });
+        comment.EnsureSuccessStatusCode();
 
         var next = new TestIdentity();
         var message = $"yunji-identity-v1\n{oldId.AccountId}\n{next.AccountId}";
@@ -74,6 +88,21 @@ public class IdentityRotationTests(ApiFactory factory) : IClassFixture<ApiFactor
 
         var item = await newHttp.GetAsync($"/v1/orgs/{orgId}/items/{itemId}");
         Assert.Equal(HttpStatusCode.OK, item.StatusCode);
+        using var itemDoc = await item.ReadJsonAsync();
+        Assert.Equal(next.AccountId, itemDoc.RootElement.GetProperty("createdBy").GetString());
+        Assert.Equal(next.AccountId, itemDoc.RootElement.GetProperty("updatedBy").GetString());
+
+        // 审计、评论、版本快照的作者也随身份迁移，成员仍保留创建者归属
+        var audits = await newHttp.GetAsync($"/v1/orgs/{orgId}/items/{itemId}/audit");
+        using var auditsDoc = await audits.ReadJsonAsync();
+        Assert.Equal(next.AccountId, auditsDoc.RootElement.EnumerateArray().First().GetProperty("actorId").GetString());
+        var comments = await newHttp.GetAsync($"/v1/orgs/{orgId}/items/{itemId}/comments");
+        using var commentsDoc = await comments.ReadJsonAsync();
+        Assert.Equal(next.AccountId, commentsDoc.RootElement.EnumerateArray().First().GetProperty("authorId").GetString());
+        var versions = await newHttp.GetAsync($"/v1/orgs/{orgId}/items/{itemId}/versions");
+        using var versionsDoc = await versions.ReadJsonAsync();
+        Assert.All(versionsDoc.RootElement.EnumerateArray(), v =>
+            Assert.Equal(next.AccountId, v.GetProperty("actorId").GetString()));
 
         // 不能把身份轮换到已存在的账号
         var other = new TestIdentity();

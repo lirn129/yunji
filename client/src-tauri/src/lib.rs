@@ -13,8 +13,28 @@ pub struct AppState {
     events: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     /// 本次会话已解锁的条目密钥（进程退出即消失）
     item_keys: Mutex<std::collections::HashMap<String, [u8; 32]>>,
+    /// 会话令牌只保存在 Rust 进程内存中，不落 WebView localStorage
+    tokens: Mutex<Option<SessionTokens>>,
     /// 关闭窗口时隐藏到托盘而不是退出（桌面端）
     close_to_tray: Mutex<bool>,
+}
+
+#[derive(Clone)]
+struct SessionTokens {
+    server: String,
+    access: String,
+    refresh: String,
+}
+
+/// 只给同一服务端地址附带访问令牌，避免令牌被发往其它主机。
+fn auth_token_for_url(tokens: &Option<SessionTokens>, url: &str) -> Option<String> {
+    let t = tokens.as_ref()?;
+    let base = t.server.trim_end_matches('/');
+    if url == base || url.starts_with(&format!("{base}/")) {
+        Some(t.access.clone())
+    } else {
+        None
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
@@ -382,6 +402,9 @@ fn decrypt_row(state: &AppState, mut row: store::ItemRow) -> store::ItemRow {
     }
 
     row.payload = open_payload(state, &row.payload);
+    // 同步基线同样属于明文内容，落盘时必须与 payload 使用同一套本地加密；
+    // 这里兼容旧版本留下的明文 base_payload（open_payload 原样返回）。
+    row.base_payload = open_payload(state, &row.base_payload);
     row
 }
 
@@ -493,6 +516,9 @@ fn item_save(mut item: store::ItemRow, state: State<'_, AppState>) -> Result<(),
     }
 
     item.payload = seal_payload(&state, &item.payload)?;
+    if !item.base_payload.is_empty() {
+        item.base_payload = seal_payload(&state, &item.base_payload)?;
+    }
     let conn = state.db.lock().map_err(|_| "数据库锁损坏".to_string())?;
     store::save_item(&conn, &item).map_err(|e| e.to_string())
 }
@@ -1004,6 +1030,7 @@ pub fn run() {
                 identity: Mutex::new(identity.clone()),
                 events: Mutex::new(None),
                 item_keys: Mutex::new(std::collections::HashMap::new()),
+                tokens: Mutex::new(None),
                 close_to_tray: Mutex::new(true),
             };
 
@@ -1113,9 +1140,14 @@ pub fn run() {
             open_item,
             invite_create,
             invite_parse,
+            tokens_set,
+            tokens_clear,
+            tokens_refresh,
             http_request,
             seal_blob,
             open_blob,
+            seal_private_blob,
+            open_private_blob,
             read_file,
             save_file,
             http_binary,
@@ -1134,14 +1166,78 @@ pub struct HttpResponse {
     pub body: String,
 }
 
+#[tauri::command]
+fn tokens_set(server: String, access: String, refresh: String, state: State<'_, AppState>) -> Result<(), String> {
+    *state.tokens.lock().map_err(|_| "令牌锁损坏".to_string())? = Some(SessionTokens {
+        server: server.trim_end_matches('/').to_string(),
+        access,
+        refresh,
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn tokens_clear(state: State<'_, AppState>) -> Result<(), String> {
+    *state.tokens.lock().map_err(|_| "令牌锁损坏".to_string())? = None;
+    Ok(())
+}
+
+/// 用 Rust 侧保存的 refresh token 刷新访问令牌，令牌不经页面脚本。
+#[tauri::command]
+async fn tokens_refresh(state: State<'_, AppState>) -> Result<bool, String> {
+    let (server, refresh) = {
+        let guard = state.tokens.lock().map_err(|_| "令牌锁损坏".to_string())?;
+        match guard.as_ref() {
+            Some(t) => (t.server.clone(), t.refresh.clone()),
+            None => return Ok(false),
+        }
+    };
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))?;
+    let res = client
+        .post(format!("{server}/v1/auth/refresh"))
+        .json(&serde_json::json!({ "refreshToken": refresh }))
+        .send()
+        .await
+        .map_err(|e| format!("刷新令牌失败: {e}"))?;
+    if !res.status().is_success() {
+        return Ok(false);
+    }
+    let text = res.text().await.map_err(|e| format!("读取刷新响应失败: {e}"))?;
+    let parsed: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("解析刷新响应失败: {e}"))?;
+    let access = parsed
+        .get("accessToken")
+        .and_then(|v| v.as_str())
+        .ok_or("刷新响应缺少 accessToken")?
+        .to_string();
+    let new_refresh = parsed
+        .get("refreshToken")
+        .and_then(|v| v.as_str())
+        .ok_or("刷新响应缺少 refreshToken")?
+        .to_string();
+
+    let mut guard = state.tokens.lock().map_err(|_| "令牌锁损坏".to_string())?;
+    if let Some(t) = guard.as_mut() {
+        t.access = access;
+        t.refresh = new_refresh;
+    }
+    Ok(true)
+}
+
 /// 所有网络请求经由 Rust 发出：绕开 WebView 的混合内容/CORS 限制，
-/// 令牌不暴露给页面脚本，Android/iOS 也不受明文流量策略影响。
+/// 访问令牌由 Rust 注入到请求头，页面脚本拿不到可持久化的令牌。
 #[tauri::command]
 async fn http_request(
     method: String,
     url: String,
     body: Option<String>,
     headers: std::collections::HashMap<String, String>,
+    use_auth: Option<bool>,
+    state: State<'_, AppState>,
 ) -> Result<HttpResponse, String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(60))
@@ -1151,9 +1247,19 @@ async fn http_request(
     let parsed = reqwest::Method::from_bytes(method.as_bytes())
         .map_err(|_| format!("非法 HTTP 方法: {method}"))?;
 
+    let auth_header = if use_auth.unwrap_or(false) {
+        let guard = state.tokens.lock().map_err(|_| "令牌锁损坏".to_string())?;
+        auth_token_for_url(&guard, &url).map(|token| format!("Bearer {token}"))
+    } else {
+        None
+    };
+
     let mut request = client.request(parsed, &url);
     for (key, value) in headers {
         request = request.header(key, value);
+    }
+    if let Some(value) = auth_header {
+        request = request.header("Authorization", value);
     }
     if let Some(payload) = body {
         request = request.body(payload);
@@ -1185,6 +1291,24 @@ fn seal_blob(omk: String, blob_id: String, data: String) -> Result<String, Strin
 fn open_blob(omk: String, blob_id: String, data: String) -> Result<String, String> {
     let raw = crypto::b64_decode(&data)?;
     let plain = crypto::open_blob(&omk, &blob_id, &raw)?;
+    Ok(crypto::b64_encode(&plain))
+}
+
+/// 私有条目附件：用身份派生的 personal 密钥加密，其他组织成员即使拿到 blob 也无法解密。
+#[tauri::command]
+fn seal_private_blob(blob_id: String, data: String, state: State<'_, AppState>) -> Result<String, String> {
+    let keys = state.keys()?;
+    let key = crypto::b64_encode(&keys.personal_key);
+    let raw = crypto::b64_decode(&data)?;
+    Ok(crypto::b64_encode(&crypto::seal_blob(&key, &blob_id, &raw)?))
+}
+
+#[tauri::command]
+fn open_private_blob(blob_id: String, data: String, state: State<'_, AppState>) -> Result<String, String> {
+    let keys = state.keys()?;
+    let key = crypto::b64_encode(&keys.personal_key);
+    let raw = crypto::b64_decode(&data)?;
+    let plain = crypto::open_blob(&key, &blob_id, &raw)?;
     Ok(crypto::b64_encode(&plain))
 }
 
@@ -1224,6 +1348,8 @@ async fn http_binary(
     url: String,
     body: Option<String>,
     headers: std::collections::HashMap<String, String>,
+    use_auth: Option<bool>,
+    state: State<'_, AppState>,
 ) -> Result<BinaryResponse, String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(300))
@@ -1233,9 +1359,19 @@ async fn http_binary(
     let parsed = reqwest::Method::from_bytes(method.as_bytes())
         .map_err(|_| format!("非法 HTTP 方法: {method}"))?;
 
+    let auth_header = if use_auth.unwrap_or(false) {
+        let guard = state.tokens.lock().map_err(|_| "令牌锁损坏".to_string())?;
+        auth_token_for_url(&guard, &url).map(|token| format!("Bearer {token}"))
+    } else {
+        None
+    };
+
     let mut request = client.request(parsed, &url);
     for (key, value) in headers {
         request = request.header(key, value);
+    }
+    if let Some(value) = auth_header {
+        request = request.header("Authorization", value);
     }
     if let Some(payload) = body {
         request = request.body(crypto::b64_decode(&payload)?);
@@ -1280,11 +1416,21 @@ async fn stream_events(
 
         while let Some(index) = buffer.find("\n\n") {
             let block: String = buffer.drain(..index + 2).collect();
+            let mut event_name = String::from("message");
+            let mut data_lines: Vec<String> = Vec::new();
             for line in block.lines() {
-                if let Some(data) = line.strip_prefix("data:") {
-                    let _ = app.emit("yunji-change", data.trim().to_string());
+                if let Some(name) = line.strip_prefix("event:") {
+                    event_name = name.trim().to_string();
+                } else if let Some(data) = line.strip_prefix("data:") {
+                    data_lines.push(data.trim().to_string());
                 }
             }
+            if data_lines.is_empty() {
+                continue;
+            }
+            let data = data_lines.join("\n");
+            let target = if event_name == "comment" { "yunji-comment" } else { "yunji-change" };
+            let _ = app.emit(target, data);
         }
     }
     Ok(())
@@ -1296,10 +1442,13 @@ fn start_events(
     org_id: String,
     since: i64,
     server: String,
-    token: String,
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    let token = {
+        let guard = state.tokens.lock().map_err(|_| "令牌锁损坏".to_string())?;
+        auth_token_for_url(&guard, &server).ok_or_else(|| "未登录或服务端地址不匹配".to_string())?
+    };
     let mut guard = state.events.lock().map_err(|_| "事件锁损坏".to_string())?;
     if let Some(handle) = guard.take() {
         handle.abort();
@@ -1412,6 +1561,7 @@ mod account_profile_tests {
             identity: Mutex::new(None),
             events: Mutex::new(None),
             item_keys: Mutex::new(std::collections::HashMap::new()),
+            tokens: Mutex::new(None),
             close_to_tray: Mutex::new(true),
         };
         (state, dir)

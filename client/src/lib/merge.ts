@@ -371,7 +371,16 @@ function mergeTodoEntry(
     if (key === 'text') {
       value = mergeTextValue(base[key], local[key], remote[key], `${path}.text`, '待办文字', conflicts)
     } else {
-      const label = key === 'done' ? '完成状态' : key === 'due' ? '截止时间' : key === 'repeat' ? '重复规则' : '待办字段'
+      const label =
+        key === 'done'
+          ? '完成状态'
+          : key === 'due'
+            ? '截止时间'
+            : key === 'repeat'
+              ? '重复规则'
+              : key === 'assignee'
+                ? '负责人'
+                : '待办字段'
       value = mergeValue(base[key], local[key], remote[key], `${path}.${key}`, label, conflicts)
     }
     if (value !== undefined) out[key] = value

@@ -26,7 +26,7 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    entries.value = await loadActivity(session.orgs, session.displayName, 80)
+    entries.value = await loadActivity(session.orgs, session.displayName, 80, session.identity?.account_id)
     markFeedSeen()
     lastSeen.value = feedLastSeen()
   } catch (e) {
@@ -74,6 +74,7 @@ onMounted(load)
               <span class="org">{{ entry.orgName }}</span>
               <span v-if="entries[0] && entry === entries[0]" class="badge">最新</span>
               <span v-if="entry.mentionsMe" class="mention">@我</span>
+              <span v-if="entry.assignmentsToMe" class="mention">指派给我</span>
               <span class="time">{{ when(entry.createdAt) }}</span>
             </div>
             <p class="summary">{{ entry.summary }}</p>

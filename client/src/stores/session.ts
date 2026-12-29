@@ -6,7 +6,6 @@ import {
   clearTokens,
   downloadBlob,
   errorMessage,
-  getAccessToken,
   login,
   platform,
   serverUrl,
@@ -28,6 +27,7 @@ import {
   readArchiveFile,
   restoreArchive,
 } from '../lib/export'
+import { openAttachment } from '../lib/blobCrypto'
 import { b64ToText, utf8ToB64 } from '../lib/files'
 import { nextOmkHistory, omkChain } from '../lib/orgkeys'
 import { nextOccurrence, normalizeRepeat, toLocalInput } from '../lib/repeat'
@@ -46,6 +46,7 @@ import type {
 const DEVICE_NAME = `云记 · ${platform()}`
 
 let unlistenChange: UnlistenFn | undefined
+let unlistenComment: UnlistenFn | undefined
 let unlistenError: UnlistenFn | undefined
 let syncTimer: number | undefined
 let pollTimer: number | undefined
@@ -100,22 +101,18 @@ function isLockedWrap(wrappedKey: string): boolean {
 async function resealAttachments(
   org: OrgRow,
   note: NotePayload,
-  oldChain: string[],
   newOmk: string,
 ): Promise<number> {
   let count = 0
   for (const attachment of note.attachments ?? []) {
     const sealed = await downloadBlob(org.org_id, attachment.id)
-    let plain: string | null = null
-    for (const omk of oldChain) {
-      try {
-        plain = await invoke<string>('open_blob', { omk, blobId: attachment.id, data: sealed })
-        break
-      } catch {
-        // 换下一把旧密钥
-      }
+    let plain: string
+    try {
+      // 组织范围内条目：兼容历史上误用 personal 密钥的附件
+      plain = await openAttachment(org, 'org', attachment.id, sealed)
+    } catch {
+      throw new Error(`附件「${attachment.name}」无法解密`)
     }
-    if (plain === null) throw new Error(`附件「${attachment.name}」无法解密`)
 
     const newId = crypto.randomUUID()
     const resealed = await invoke<string>('seal_blob', { omk: newOmk, blobId: newId, data: plain })
@@ -172,6 +169,8 @@ export const useSession = defineStore('session', {
     status: '',
     error: '',
     lastSyncAt: '',
+    /** 最近一条 SSE 评论事件（用于讨论面板即时刷新） */
+    commentEvent: null as { orgId: string; itemId: string; at: number } | null,
   }),
 
   getters: {
@@ -688,7 +687,7 @@ export const useSession = defineStore('session', {
           this.rotationStage = `重新加密 ${resealedItems + 1}/${work.length}`
           const payload = JSON.parse(opened.get(item.itemId)!) as Payload
           if (item.type === 'note') {
-            resealedFiles += await resealAttachments(org, payload as NotePayload, oldChain, newOmk)
+            resealedFiles += await resealAttachments(org, payload as NotePayload, newOmk)
           }
 
           const sealed = await invoke<{ wrapped_key: string; nonce: string; ciphertext: string }>('seal_item', {
@@ -1095,7 +1094,7 @@ export const useSession = defineStore('session', {
         // 全量重建每 5 分钟一次，其余分钟直接复用内存索引
         if (Date.now() - lastTodoRefresh > 5 * 60_000) await this.loadAllTodos()
         try {
-          const fired = await fireDueReminders(this.allTodos)
+          const fired = await fireDueReminders(this.allTodos, this.identity?.account_id ?? '')
           if (fired.length > 0) {
             this.reminderLog = [...fired, ...this.reminderLog].slice(0, 200)
             this.status = `已提醒 ${fired.length} 条到期待办`
@@ -1112,19 +1111,31 @@ export const useSession = defineStore('session', {
     async startRealtime() {
       await this.stopRealtime()
       const org = this.currentOrg
-      const token = getAccessToken()
-      if (!org || !token) return
+      if (!org) return
 
       try {
         await invoke('start_events', {
           orgId: org.org_id,
           since: org.cursor,
           server: serverUrl(),
-          token,
         })
         unlistenChange = await listen<string>('yunji-change', () => {
           window.clearTimeout(syncTimer)
           syncTimer = window.setTimeout(() => void this.sync(), 700)
+        })
+        unlistenComment = await listen<string>('yunji-comment', (event) => {
+          try {
+            const data = JSON.parse(event.payload) as { orgId?: string; itemId?: string }
+            if (data.itemId) {
+              this.commentEvent = {
+                orgId: data.orgId ?? org.org_id,
+                itemId: data.itemId,
+                at: Date.now(),
+              }
+            }
+          } catch {
+            // 忽略格式异常的事件
+          }
         })
         unlistenError = await listen<string>('yunji-events-error', (event) => {
           this.status = `实时连接中断：${event.payload}（自动重连中）`
@@ -1142,8 +1153,10 @@ export const useSession = defineStore('session', {
       pollTimer = undefined
       this.stopPresence()
       unlistenChange?.()
+      unlistenComment?.()
       unlistenError?.()
       unlistenChange = undefined
+      unlistenComment = undefined
       unlistenError = undefined
       try {
         await invoke('stop_events')

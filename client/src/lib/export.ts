@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { open, save } from '@tauri-apps/plugin-dialog'
 import { api, downloadBlob, serverUrl, uploadBlob } from './api'
+import { openAttachment } from './blobCrypto'
 import { b64ToText, mimeFromName, safeFileName, utf8ToB64 } from './files'
 import type { Attachment, ItemRow, NotePayload, OrgRow, TodoPayload } from './types'
 
@@ -106,7 +107,7 @@ export async function exportPlaintext(org: OrgRow): Promise<ExportResult | null>
 
     for (const attachment of (payload as NotePayload).attachments ?? []) {
       const sealed = await downloadBlob(org.org_id, attachment.id)
-      const plain = await invoke<string>('open_blob', { omk: org.omk, blobId: attachment.id, data: sealed })
+      const plain = await openAttachment(org, item.scope ?? 'org', attachment.id, sealed)
       files.push({ path: uniquePath(`attachments/${safeFileName(attachment.name, attachment.id)}`), data: plain })
     }
   }
@@ -193,7 +194,7 @@ async function collectArchive(org: OrgRow): Promise<CollectedArchive> {
       if (seen.has(attachment.id)) continue
       seen.add(attachment.id)
       const sealed = await downloadBlob(org.org_id, attachment.id)
-      const plain = await invoke<string>('open_blob', { omk: org.omk, blobId: attachment.id, data: sealed })
+      const plain = await openAttachment(org, item.scope ?? 'org', attachment.id, sealed)
       attachments.push({
         ...attachment,
         mime: attachment.mime ?? mimeFromName(attachment.name),

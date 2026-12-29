@@ -46,9 +46,11 @@ public static class EventEndpoints
                     if (!await wait) break;
                     while (sub.Reader.TryRead(out var evt))
                     {
-                        if (evt.Rev <= (since ?? 0)) continue;
+                        // 评论事件不推进 rev，始终推送；条目变更按游标过滤
+                        if (evt.Kind == "change" && evt.Rev <= (since ?? 0)) continue;
+                        var eventName = evt.Kind == "comment" ? "comment" : "change";
                         var data = JsonSerializer.Serialize(evt, Json);
-                        await ctx.Response.WriteAsync($"event: change\ndata: {data}\n\n", ct);
+                        await ctx.Response.WriteAsync($"event: {eventName}\ndata: {data}\n\n", ct);
                     }
                 }
                 else

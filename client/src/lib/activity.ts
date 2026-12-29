@@ -18,6 +18,8 @@ export interface DecryptedActivity {
   summary: string
   changes: AuditChange[]
   mentionsMe: boolean
+  /** 动态中有把待办指派给我的变更 */
+  assignmentsToMe: boolean
 }
 
 const lastSeenKey = () => `yunji-feed-last-seen:${serverUrl()}`
@@ -32,11 +34,22 @@ export function markFeedSeen(at = Date.now()) {
   localStorage.setItem(lastSeenKey(), String(at))
 }
 
-function summarize(changes: AuditChange[]): string {
+function summarize(changes: AuditChange[], resolveName: (accountId: string) => string): string {
   if (changes.length === 0) return '更新了一条记录'
   return changes
     .slice(0, 2)
     .map((c) => {
+      if (c.assigneeChanges?.length) {
+        const text = c.assigneeChanges
+          .slice(0, 2)
+          .map((item) => {
+            const before = item.before ? resolveName(item.before) : '未指派'
+            const after = item.after ? resolveName(item.after) : '未指派'
+            return `${item.item}（${before} → ${after}）`
+          })
+          .join('、')
+        return `${c.field}：${text}`
+      }
       if (c.added?.length) return `${c.field}：+${c.added.slice(0, 2).join('、')}`
       if (c.removed?.length) return `${c.field}：-${c.removed.slice(0, 2).join('、')}`
       return `${c.field}：${c.before || '（空）'} → ${c.after || '（空）'}`
@@ -45,7 +58,12 @@ function summarize(changes: AuditChange[]): string {
 }
 
 /** 跨组织动态：拉取服务端聚合记录并在本地解密。 */
-export async function loadActivity(orgs: OrgRow[], meName: string, take = 50): Promise<DecryptedActivity[]> {
+export async function loadActivity(
+  orgs: OrgRow[],
+  meName: string,
+  take = 50,
+  meId = '',
+): Promise<DecryptedActivity[]> {
   const res = await api.activity(take)
   const rows = res.data
   if (rows.length === 0) return []
@@ -116,7 +134,7 @@ export async function loadActivity(orgs: OrgRow[], meName: string, take = 50): P
         try {
           const record = JSON.parse(text) as AuditRecord
           changes = record.changes ?? []
-          summary = summarize(changes)
+          summary = summarize(changes, (id) => memberNames.get(id) ?? `${id.slice(0, 6)}…`)
         } catch {
           summary = '更新了一条记录'
         }
@@ -137,6 +155,9 @@ export async function loadActivity(orgs: OrgRow[], meName: string, take = 50): P
       summary,
       changes,
       mentionsMe: Boolean(meName && text?.includes(`@${meName}`)),
+      assignmentsToMe: Boolean(
+        meId && changes.some((c) => c.assigneeChanges?.some((item) => item.after === meId)),
+      ),
     })
   }
   return out

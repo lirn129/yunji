@@ -4,6 +4,7 @@ import { RotateCcw, X } from 'lucide-vue-next'
 import { computed, onMounted, ref } from 'vue'
 import { api, errorMessage } from '../lib/api'
 import { loadAuditHistory, type DecryptedAudit } from '../lib/audit'
+import { loadOrgMembers } from '../lib/meta'
 import type { AuditChange, ItemRow, ItemVersionSummary, OrgDetail, Payload } from '../lib/types'
 import { useSession } from '../stores/session'
 
@@ -34,6 +35,15 @@ function when(iso: string): string {
 }
 
 function summarize(change: AuditChange): string {
+  if (change.assigneeChanges?.length) {
+    return change.assigneeChanges
+      .map((item) => {
+        const before = item.before ? nameOf.value(item.before) : '未指派'
+        const after = item.after ? nameOf.value(item.after) : '未指派'
+        return `${item.item}（${before} → ${after}）`
+      })
+      .join('、')
+  }
   if (change.before !== undefined || change.after !== undefined) {
     return `${change.before || '（空）'} → ${change.after || '（空）'}`
   }
@@ -95,14 +105,14 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const [history, detail] = await Promise.all([
+    const [history, memberList] = await Promise.all([
       loadAuditHistory(org, props.item.item_id, props.item.scope ?? 'org'),
-      api.orgDetail(org.org_id),
+      loadOrgMembers(org.org_id),
     ])
     entries.value = history.entries
     chainOk.value = history.chainOk
     chainNote.value = history.chainNote
-    members.value = detail.data.members
+    members.value = memberList
     versions.value = (await api.listVersions(org.org_id, props.item.item_id)).data
     for (const version of versions.value.slice(0, 8)) void loadPreview(version)
   } catch (e) {

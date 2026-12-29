@@ -3,7 +3,9 @@ using System.Threading.Channels;
 
 namespace Yunji.Api.Services;
 
-public sealed record ChangeEvent(string OrgId, long Rev, string ItemId, bool Deleted, string DeviceId);
+public sealed record ChangeEvent(
+    string OrgId, long Rev, string ItemId, bool Deleted, string DeviceId,
+    string Kind = "change", string? CommentId = null);
 
 /// <summary>
 /// 进程内 org 变更广播。单实例部署足够；水平扩展时替换为 Redis/NATS 实现。
