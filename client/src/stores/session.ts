@@ -28,6 +28,7 @@ import {
   restoreArchive,
 } from '../lib/export'
 import { openAttachment } from '../lib/blobCrypto'
+import { clearAttachmentCache } from '../lib/mediaCache'
 import { b64ToText, utf8ToB64 } from '../lib/files'
 import { nextOmkHistory, omkChain } from '../lib/orgkeys'
 import { nextOccurrence, normalizeRepeat, toLocalInput } from '../lib/repeat'
@@ -247,6 +248,7 @@ export const useSession = defineStore('session', {
     /** 建立会话并载入本地组织。签名由 Rust 完成。 */
     async enter() {
       if (!this.identity) return
+      clearAttachmentCache()
       this.server = serverUrl()
       this.error = ''
       try {
@@ -483,6 +485,7 @@ export const useSession = defineStore('session', {
 
     async logout() {
       setReauthHandler(null)
+      clearAttachmentCache()
       await this.stopRealtime()
       window.clearInterval(reminderTimer)
       reminderTimer = undefined

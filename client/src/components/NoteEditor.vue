@@ -6,7 +6,7 @@ import { open, save } from '@tauri-apps/plugin-dialog'
 import type { Attachment, ItemRow, ItemScope, NotePayload } from '../lib/types'
 import { api, downloadBlob, errorMessage, uploadBlob } from '../lib/api'
 import { openAttachment, sealAttachment } from '../lib/blobCrypto'
-import { b64ToBlobUrl, bytesToB64, formatSize, mimeFromName } from '../lib/files'
+import { bytesToB64, formatSize, mimeFromName } from '../lib/files'
 import {
   attachmentRef,
   humanSize,
@@ -15,6 +15,7 @@ import {
   referencedAttachmentIds,
   removeAttachmentRefs,
 } from '../lib/attachments'
+import { removeCachedAttachment, resolveAttachmentUrl, resolveThumbnailUrl } from '../lib/mediaCache'
 import { useSession } from '../stores/session'
 import { formatMetaTime, loadItemMeta } from '../lib/meta'
 import { useEditLock } from '../lib/editLock'
@@ -82,7 +83,6 @@ const markdownRef = ref<{
 function lookupAttachment(id: string): Attachment | undefined {
   return (draft.attachments ?? []).find((item) => item.id === id)
 }
-const mediaUrls = new Map<string, Promise<string>>()
 const insertedIds = computed(() => referencedAttachmentIds(draft.body))
 
 /** 标题用 textarea 自动增高，手机上长标题可以换行而不是被截断。 */
@@ -250,40 +250,26 @@ function removeTag(tag: string) {
   scheduleSave()
 }
 
-/** 附件明文只解密到内存 Blob URL，并在同一笔记内复用缓存。 */
+/** 附件明文只解密到内存，由 mediaCache 做 LRU + 缩略图复用。 */
 async function resolveAttachment(attachment: Attachment): Promise<string> {
-  const cached = mediaUrls.get(attachment.id)
-  if (cached) return cached
   const org = session.currentOrg
   if (!org) throw new Error('尚未选择组织')
-  const pending = (async () => {
-    const sealed = await downloadBlob(org.org_id, attachment.id)
-    const plain = await openAttachment(org, scope.value, attachment.id, sealed)
-    return b64ToBlobUrl(plain, attachment.mime || mimeFromName(attachment.name))
-  })()
-  mediaUrls.set(attachment.id, pending)
-  try {
-    return await pending
-  } catch (error) {
-    mediaUrls.delete(attachment.id)
-    throw error
-  }
+  return resolveAttachmentUrl(org, scope.value, attachment)
 }
 
 function releaseAttachmentUrl(id: string) {
-  const pending = mediaUrls.get(id)
-  if (pending) {
-    mediaUrls.delete(id)
-    void pending.then((url) => URL.revokeObjectURL(url)).catch(() => undefined)
-  }
+  const org = session.currentOrg
+  if (org) removeCachedAttachment(org.org_id, id)
   delete thumbs[id]
 }
 
 async function loadThumb(attachment: Attachment) {
   if (thumbs[attachment.id]) return
   if ((attachment.kind ?? kindOfAttachment(attachment)) !== 'image') return
+  const org = session.currentOrg
+  if (!org) return
   try {
-    thumbs[attachment.id] = await resolveAttachment(attachment)
+    thumbs[attachment.id] = await resolveThumbnailUrl(org, scope.value, attachment)
   } catch {
     // 解密失败或网络异常时显示占位
   }
@@ -501,10 +487,6 @@ onBeforeUnmount(() => {
   window.clearTimeout(timer)
   if (!saved.value) void flush()
   unlistenUpload?.()
-  for (const pending of mediaUrls.values()) {
-    void pending.then((url) => URL.revokeObjectURL(url)).catch(() => undefined)
-  }
-  mediaUrls.clear()
 })
 </script>
 

@@ -11,8 +11,9 @@ import { sortMembers } from '../lib/members'
 import { useEditLock } from '../lib/editLock'
 import { api, downloadBlob, errorMessage } from '../lib/api'
 import { openAttachment } from '../lib/blobCrypto'
-import { b64ToBlobUrl, mimeFromName } from '../lib/files'
+import { mimeFromName } from '../lib/files'
 import { humanSize, kindOfAttachment, MAX_ATTACHMENT_BYTES } from '../lib/attachments'
+import { removeCachedAttachment, resolveAttachmentUrl, resolveThumbnailUrl } from '../lib/mediaCache'
 import ItemPermissions from './ItemPermissions.vue'
 import ItemHistory from './ItemHistory.vue'
 import CommentPanel from './CommentPanel.vue'
@@ -77,7 +78,7 @@ const members = ref<OrgDetail['members']>([])
 const attaching = ref(false)
 const attachmentError = ref('')
 const previewAttachment = ref<Attachment | null>(null)
-const mediaUrls = new Map<string, Promise<string>>()
+const thumbs = reactive<Record<string, string>>({})
 const uploadProgress = ref<{ stage: string; progress: number } | null>(null)
 const activeUploadId = ref('')
 const pendingUpload = ref<{ path: string; name: string; blobId: string } | null>(null)
@@ -293,29 +294,31 @@ async function remove() {
 }
 
 async function resolveAttachment(attachment: Attachment): Promise<string> {
-  const cached = mediaUrls.get(attachment.id)
-  if (cached) return cached
   const org = session.currentOrg
   if (!org) throw new Error('尚未选择组织')
-  const pending = (async () => {
-    const sealed = await downloadBlob(org.org_id, attachment.id)
-    const plain = await openAttachment(org, scope.value, attachment.id, sealed)
-    return b64ToBlobUrl(plain, attachment.mime || mimeFromName(attachment.name))
-  })()
-  mediaUrls.set(attachment.id, pending)
+  return resolveAttachmentUrl(org, scope.value, attachment)
+}
+
+async function loadTodoThumb(attachment: Attachment) {
+  if (thumbs[attachment.id]) return
+  if ((attachment.kind ?? kindOfAttachment(attachment)) !== 'image') return
+  const org = session.currentOrg
+  if (!org) return
   try {
-    return await pending
-  } catch (error) {
-    mediaUrls.delete(attachment.id)
-    throw error
+    thumbs[attachment.id] = await resolveThumbnailUrl(org, scope.value, attachment)
+  } catch {
+    // 缩略图失败时在列表中显示占位
   }
 }
 
+function loadTodoThumbs() {
+  for (const attachment of draft.attachments ?? []) void loadTodoThumb(attachment)
+}
+
 function releaseAttachmentUrl(id: string) {
-  const pending = mediaUrls.get(id)
-  if (!pending) return
-  mediaUrls.delete(id)
-  void pending.then((url) => URL.revokeObjectURL(url)).catch(() => undefined)
+  const org = session.currentOrg
+  if (org) removeCachedAttachment(org.org_id, id)
+  delete thumbs[id]
 }
 
 async function runTodoUpload(path: string, name: string, blobId: string) {
@@ -339,6 +342,7 @@ async function runTodoUpload(path: string, name: string, blobId: string) {
     const attachment: Attachment = { id: blobId, name, size, mime, kind: kindOfAttachment({ name, mime }) }
     draft.attachments = [...(draft.attachments ?? []), attachment]
     scheduleSave()
+    if (attachment.kind === 'image') void loadTodoThumb(attachment)
     pendingUpload.value = null
   } catch (error) {
     const message = errorMessage(error)
@@ -411,6 +415,7 @@ async function removeTodoAttachment(attachment: Attachment) {
 }
 
 onMounted(async () => {
+  loadTodoThumbs()
   unlistenUpload = await listen<{ blobId: string; stage: string; progress: number }>(
     'attachment-upload',
     (event) => {
@@ -429,14 +434,15 @@ onMounted(async () => {
   metaLine.value = `${who} · ${formatMetaTime(meta.updatedAt)}`
 })
 
+watch(
+  () => (draft.attachments ?? []).map((a) => a.id).join(','),
+  () => loadTodoThumbs(),
+)
+
 onBeforeUnmount(() => {
   window.clearTimeout(timer)
   if (!saved.value) void flush()
   unlistenUpload?.()
-  for (const pending of mediaUrls.values()) {
-    void pending.then((url) => URL.revokeObjectURL(url)).catch(() => undefined)
-  }
-  mediaUrls.clear()
 })
 </script>
 
@@ -599,6 +605,12 @@ onBeforeUnmount(() => {
         <button class="upload-cancel" @click="cancelUpload">取消</button>
       </div>
       <div v-for="attachment in draft.attachments ?? []" :key="attachment.id" class="attach-row">
+        <img
+          v-if="thumbs[attachment.id]"
+          :src="thumbs[attachment.id]"
+          class="attach-thumb"
+          :alt="attachment.name"
+        />
         <span class="attach-name">{{ attachment.name }}</span>
         <span class="attach-size">{{ humanSize(attachment.size) }}</span>
         <button @click="openTodoAttachmentPreview(attachment)">预览</button>
@@ -1015,6 +1027,16 @@ onBeforeUnmount(() => {
 .attach-row:hover {
   background: var(--bg-soft);
   border-radius: 6px;
+}
+
+.attach-thumb {
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  object-fit: cover;
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+  flex-shrink: 0;
 }
 
 .attach-name {
