@@ -354,6 +354,12 @@ namespace Yunji.Data.Migrations
                         .HasColumnType("boolean")
                         .HasColumnName("can_edit");
 
+                    b.Property<bool>("CanRead")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("can_read");
+
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("updated_at");

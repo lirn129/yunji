@@ -18,11 +18,13 @@ const createdBy = ref('')
 const members = ref<OrgDetail['members']>([])
 
 const mode = ref<'everyone' | 'custom'>('everyone')
+const everyoneRead = ref(true)
 const everyoneEdit = ref(true)
 const everyoneDelete = ref(false)
 const everyoneAdd = ref(true)
 
 interface CustomBits {
+  canRead: boolean
   canEdit: boolean
   canDelete: boolean
   canAdd: boolean
@@ -52,11 +54,13 @@ onMounted(async () => {
 
     if (acl.data.rules.length === 0) {
       mode.value = 'everyone'
+      everyoneRead.value = true
       everyoneEdit.value = true
       everyoneDelete.value = false
       everyoneAdd.value = true
     } else if (everyoneRule && userRules.length === 0) {
       mode.value = 'everyone'
+      everyoneRead.value = everyoneRule.canRead
       everyoneEdit.value = everyoneRule.canEdit
       everyoneDelete.value = everyoneRule.canDelete
       everyoneAdd.value = everyoneRule.canAdd
@@ -64,6 +68,7 @@ onMounted(async () => {
       mode.value = 'custom'
       for (const rule of userRules) {
         custom[rule.principalId] = {
+          canRead: rule.canRead,
           canEdit: rule.canEdit,
           canDelete: rule.canDelete,
           canAdd: rule.canAdd,
@@ -72,7 +77,7 @@ onMounted(async () => {
     }
     for (const member of manageableMembers.value) {
       if (!custom[member.accountId]) {
-        custom[member.accountId] = { canEdit: false, canDelete: false, canAdd: false }
+        custom[member.accountId] = { canRead: true, canEdit: false, canDelete: false, canAdd: false }
       }
     }
   } catch (e) {
@@ -94,6 +99,7 @@ async function save() {
         {
           principalType: 'everyone',
           principalId: '',
+          canRead: everyoneRead.value,
           canEdit: everyoneEdit.value,
           canDelete: everyoneDelete.value,
           canAdd: everyoneAdd.value,
@@ -101,14 +107,14 @@ async function save() {
       ]
     } else {
       rules = Object.entries(custom)
-        .filter(([, bits]) => bits.canEdit || bits.canDelete || bits.canAdd)
+        .filter(([, bits]) => bits.canRead || bits.canEdit || bits.canDelete || bits.canAdd)
         .map(([accountId, bits]) => ({
           principalType: 'user' as const,
           principalId: accountId,
           ...bits,
         }))
       if (rules.length === 0) {
-        rules = [{ principalType: 'everyone', principalId: '', canEdit: false, canDelete: false, canAdd: false }]
+        rules = [{ principalType: 'everyone', principalId: '', canRead: false, canEdit: false, canDelete: false, canAdd: false }]
       }
     }
     await api.putAcl(org.org_id, props.item.item_id, rules)
@@ -135,7 +141,8 @@ async function save() {
         <p class="hint">只有条目创建者或组织管理员可以修改权限。</p>
         <div class="readonly">
           <div v-if="mode === 'everyone'">
-            所有人：{{ everyoneEdit ? '可编辑' : '不可编辑' }} ·
+            所有人：{{ everyoneRead ? '可查看' : '不可查看' }} ·
+            {{ everyoneEdit ? '可编辑' : '不可编辑' }} ·
             {{ everyoneDelete ? '可删除' : '不可删除' }} ·
             {{ everyoneAdd ? '可加项' : '不可加项' }}
           </div>
@@ -146,7 +153,7 @@ async function save() {
       <template v-else>
         <p class="tip">
           创建者与组织管理员始终拥有全部权限；这里的设置影响其他成员。
-          服务端会强制执行「编辑 / 删除」，客户端无法绕过。
+          服务端会强制执行「查看 / 编辑 / 删除」，被禁止查看的成员不会同步到该条目密文。
         </p>
 
         <div class="modes">
@@ -161,6 +168,7 @@ async function save() {
         </div>
 
         <div v-if="mode === 'everyone'" class="bits">
+          <label><input v-model="everyoneRead" type="checkbox" /> 可以查看</label>
           <label><input v-model="everyoneEdit" type="checkbox" /> 可以修改</label>
           <label><input v-model="everyoneDelete" type="checkbox" /> 可以删除</label>
           <label><input v-model="everyoneAdd" type="checkbox" /> 可以新增待办项</label>
@@ -174,6 +182,14 @@ async function save() {
               <span class="mono">{{ member.role === 'admin' ? '管理员' : '成员' }}</span>
             </span>
             <div class="member-bits">
+              <label>
+                <input
+                  type="checkbox"
+                  :checked="custom[member.accountId]?.canRead"
+                  @change="setBits(custom[member.accountId], { canRead: ($event.target as HTMLInputElement).checked })"
+                />
+                看
+              </label>
               <label>
                 <input
                   type="checkbox"

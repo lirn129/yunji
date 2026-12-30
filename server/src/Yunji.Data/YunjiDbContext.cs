@@ -191,6 +191,7 @@ public class YunjiDbContext(DbContextOptions<YunjiDbContext> options) : DbContex
             e.Property(x => x.ItemId).HasColumnName("item_id").HasMaxLength(64);
             e.Property(x => x.PrincipalType).HasColumnName("principal_type").HasMaxLength(16);
             e.Property(x => x.PrincipalId).HasColumnName("principal_id").HasMaxLength(64);
+            e.Property(x => x.CanRead).HasColumnName("can_read").HasDefaultValue(true);
             e.Property(x => x.CanEdit).HasColumnName("can_edit");
             e.Property(x => x.CanDelete).HasColumnName("can_delete");
             e.Property(x => x.CanAdd).HasColumnName("can_add");

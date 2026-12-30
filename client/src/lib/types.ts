@@ -153,6 +153,7 @@ export interface InviteRow {
 export interface AclRule {
   principalType: 'everyone' | 'user'
   principalId: string
+  canRead: boolean
   canEdit: boolean
   canDelete: boolean
   canAdd: boolean
@@ -162,7 +163,7 @@ export interface AclInfo {
   itemId: string
   createdBy: string
   canManage: boolean
-  defaults: { canEdit: boolean; canDelete: boolean; canAdd: boolean }
+  defaults: { canRead: boolean; canEdit: boolean; canDelete: boolean; canAdd: boolean }
   rules: AclRule[]
 }
 

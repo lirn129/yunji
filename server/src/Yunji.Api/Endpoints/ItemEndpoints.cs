@@ -207,7 +207,8 @@ public static class ItemEndpoints
 
     private static async Task<IResult> ChangesAsync(string orgId, long? cursor, int? limit, YunjiDbContext db, HttpContext ctx, CancellationToken ct)
     {
-        var me = await db.FindMembershipAsync(orgId, ctx.User.AccountId());
+        var accountId = ctx.User.AccountId();
+        var me = await db.FindMembershipAsync(orgId, accountId);
         if (me is null) return ApiError.Forbidden("不是该组织成员");
 
         var from = Math.Max(0, cursor ?? 0);
@@ -220,11 +221,25 @@ public static class ItemEndpoints
 
         var hasMore = rows.Count > take;
         if (hasMore) rows.RemoveAt(rows.Count - 1);
+        var nextCursor = rows.Count == 0 ? from : rows[^1].Rev;
+
+        // 读取级权限过滤：游标仍按原始 rev 推进，未授权条目不会泄露密文
+        IEnumerable<Item> visible = rows;
+        if (!OrgRoles.CanManage(me.Role))
+        {
+            var itemIds = rows.Select(i => i.ItemId).ToList();
+            var rules = await db.ItemAcls
+                .Where(r => r.OrgId == orgId && itemIds.Contains(r.ItemId))
+                .ToListAsync(ct);
+            var grouped = rules.GroupBy(r => r.ItemId).ToDictionary(g => g.Key, g => g.ToList());
+            visible = rows.Where(i => Services.ItemPermissions.CanRead(
+                i, accountId, me.Role, grouped.TryGetValue(i.ItemId, out var list) ? list : []));
+        }
 
         return Results.Json(new
         {
-            items = rows.Select(ToDto),
-            nextCursor = rows.Count == 0 ? from : rows[^1].Rev,
+            items = visible.Select(ToDto),
+            nextCursor,
             hasMore,
         }, options: Json);
     }
@@ -236,6 +251,8 @@ public static class ItemEndpoints
 
         var item = await db.Items.FirstOrDefaultAsync(i => i.OrgId == orgId && i.ItemId == itemId, ct);
         if (item is null) return ApiError.NotFound("条目不存在");
+        if (!await Services.ItemPermissions.CanReadAsync(db, orgId, itemId, ctx.User.AccountId(), me.Role))
+            return ApiError.Forbidden("没有查看该条目的权限");
         return Results.Json(ToDto(item), options: Json);
     }
 

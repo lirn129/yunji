@@ -10,7 +10,7 @@ namespace Yunji.Api.Endpoints;
 
 public static class ItemPolicyEndpoints
 {
-    public record AclRuleRequest(string? PrincipalType, string? PrincipalId, bool CanEdit, bool CanDelete, bool CanAdd);
+    public record AclRuleRequest(string? PrincipalType, string? PrincipalId, bool? CanRead, bool CanEdit, bool CanDelete, bool CanAdd);
     public record AclRequest(List<AclRuleRequest>? Rules);
     public record AuditRequest(string? Id, string? Ciphertext);
 
@@ -39,11 +39,12 @@ public static class ItemPolicyEndpoints
             itemId,
             createdBy = item.CreatedBy,
             canManage = ItemPermissions.CanManageAcl(item.CreatedBy, ctx.User.AccountId(), me.Role),
-            defaults = new { canEdit = true, canDelete = false, canAdd = true },
+            defaults = new { canRead = true, canEdit = true, canDelete = false, canAdd = true },
             rules = rules.Select(r => new
             {
                 principalType = r.PrincipalType,
                 principalId = r.PrincipalId,
+                canRead = r.CanRead,
                 canEdit = r.CanEdit,
                 canDelete = r.CanDelete,
                 canAdd = r.CanAdd,
@@ -96,6 +97,7 @@ public static class ItemPolicyEndpoints
                 ItemId = itemId,
                 PrincipalType = type,
                 PrincipalId = principalId,
+                CanRead = rule.CanRead ?? true,
                 CanEdit = rule.CanEdit,
                 CanDelete = rule.CanDelete,
                 CanAdd = rule.CanAdd,
@@ -106,6 +108,7 @@ public static class ItemPolicyEndpoints
 
         var existing = await db.ItemAcls.Where(r => r.OrgId == orgId && r.ItemId == itemId).ToListAsync(ct);
         db.ItemAcls.RemoveRange(existing);
+        await db.SaveChangesAsync(ct);
         db.ItemAcls.AddRange(normalized);
         await db.SaveChangesAsync(ct);
 
@@ -116,6 +119,7 @@ public static class ItemPolicyEndpoints
             {
                 r.PrincipalType,
                 r.PrincipalId,
+                r.CanRead,
                 r.CanEdit,
                 r.CanDelete,
                 r.CanAdd,
@@ -127,6 +131,8 @@ public static class ItemPolicyEndpoints
     {
         var me = await db.FindMembershipAsync(orgId, ctx.User.AccountId());
         if (me is null) return ApiError.Forbidden("不是该组织成员");
+        if (!await ItemPermissions.CanReadAsync(db, orgId, itemId, ctx.User.AccountId(), me.Role))
+            return ApiError.Forbidden("没有查看该条目的权限");
 
         var limit = Math.Clamp(take ?? 30, 1, 100);
         var rows = await db.ItemVersions
@@ -152,6 +158,8 @@ public static class ItemPolicyEndpoints
     {
         var me = await db.FindMembershipAsync(orgId, ctx.User.AccountId());
         if (me is null) return ApiError.Forbidden("不是该组织成员");
+        if (!await ItemPermissions.CanReadAsync(db, orgId, itemId, ctx.User.AccountId(), me.Role))
+            return ApiError.Forbidden("没有查看该条目的权限");
 
         var version = await db.ItemVersions.FirstOrDefaultAsync(
             v => v.Id == versionId && v.OrgId == orgId && v.ItemId == itemId, ct);
@@ -178,7 +186,8 @@ public static class ItemPolicyEndpoints
     {
         var me = await db.FindMembershipAsync(orgId, ctx.User.AccountId());
         if (me is null) return ApiError.Forbidden("不是该组织成员");
-
+        if (!await ItemPermissions.CanReadAsync(db, orgId, itemId, ctx.User.AccountId(), me.Role))
+            return ApiError.Forbidden("没有查看该条目的权限");
         var exists = await db.Items.AnyAsync(i => i.OrgId == orgId && i.ItemId == itemId, ct);
         if (!exists) return ApiError.NotFound("条目不存在");
 
@@ -211,6 +220,8 @@ public static class ItemPolicyEndpoints
 
         var exists = await db.Items.AnyAsync(i => i.OrgId == orgId && i.ItemId == itemId, ct);
         if (!exists) return ApiError.NotFound("条目不存在");
+        if (!await ItemPermissions.CanReadAsync(db, orgId, itemId, accountId, me.Role))
+            return ApiError.Forbidden("没有查看该条目的权限");
 
         byte[] ciphertext;
         try { ciphertext = Convert.FromBase64String(req.Ciphertext ?? string.Empty); }

@@ -143,6 +143,46 @@ public class PermissionTests(ApiFactory factory) : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task Acl_ReadRestriction_HidesItemFromMember()
+    {
+        var ctx = await SetupAsync();
+        var itemId = Guid.NewGuid().ToString();
+        var url = $"/v1/orgs/{ctx.OrgId}/items/{itemId}";
+        await ctx.Owner.PutJsonAsync(url, Body(), 0);
+
+        var deny = await ctx.Owner.PutAsJsonAsync($"{url}/acl", new
+        {
+            rules = new[]
+            {
+                new { principalType = "everyone", principalId = "", canRead = false, canEdit = false, canDelete = false, canAdd = false },
+            },
+        });
+        Assert.Equal(HttpStatusCode.OK, deny.StatusCode);
+
+        var hiddenItem = await ctx.Member.GetAsync(url);
+        Assert.Equal(HttpStatusCode.Forbidden, hiddenItem.StatusCode);
+        var hiddenChanges = await ctx.Member.GetAsync($"/v1/orgs/{ctx.OrgId}/changes?cursor=0");
+        using (var doc = await hiddenChanges.ReadJsonAsync())
+            Assert.DoesNotContain(doc.RootElement.GetProperty("items").EnumerateArray(),
+                i => i.GetProperty("itemId").GetString() == itemId);
+        var hiddenAudit = await ctx.Member.GetAsync($"{url}/audit");
+        Assert.Equal(HttpStatusCode.Forbidden, hiddenAudit.StatusCode);
+        var hiddenComments = await ctx.Member.GetAsync($"{url}/comments");
+        Assert.Equal(HttpStatusCode.Forbidden, hiddenComments.StatusCode);
+
+        var allow = await ctx.Owner.PutAsJsonAsync($"{url}/acl", new
+        {
+            rules = new[]
+            {
+                new { principalType = "everyone", principalId = "", canRead = true, canEdit = true, canDelete = false, canAdd = true },
+            },
+        });
+        Assert.Equal(HttpStatusCode.OK, allow.StatusCode);
+        var visible = await ctx.Member.GetAsync(url);
+        Assert.Equal(HttpStatusCode.OK, visible.StatusCode);
+    }
+
+    [Fact]
     public async Task Acl_RejectsNonMemberPrincipal()
     {
         var ctx = await SetupAsync();

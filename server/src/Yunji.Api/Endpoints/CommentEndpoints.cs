@@ -35,6 +35,8 @@ public static class CommentEndpoints
         if (me is null) return ApiError.Forbidden("不是该组织成员");
         if (!await db.Items.AnyAsync(i => i.OrgId == orgId && i.ItemId == itemId, ct))
             return ApiError.NotFound("条目不存在");
+        if (!await ItemPermissions.CanReadAsync(db, orgId, itemId, ctx.User.AccountId(), me.Role))
+            return ApiError.Forbidden("没有查看该条目的权限");
 
         var limit = Math.Clamp(take ?? 100, 1, 200);
         var query = db.ItemComments.Where(c => c.OrgId == orgId && c.ItemId == itemId);
@@ -52,6 +54,8 @@ public static class CommentEndpoints
         if (me is null) return ApiError.Forbidden("不是该组织成员");
         if (!await db.Items.AnyAsync(i => i.OrgId == orgId && i.ItemId == itemId, ct))
             return ApiError.NotFound("条目不存在");
+        if (!await ItemPermissions.CanReadAsync(db, orgId, itemId, accountId, me.Role))
+            return ApiError.Forbidden("没有查看该条目的权限");
 
         byte[] ciphertext;
         try { ciphertext = Convert.FromBase64String(req.Ciphertext ?? string.Empty); }

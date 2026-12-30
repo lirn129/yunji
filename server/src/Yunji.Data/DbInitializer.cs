@@ -86,6 +86,7 @@ public static class DbInitializer
             )
             """,
             "CREATE INDEX IF NOT EXISTS ix_push_subscriptions_device_id ON push_subscriptions(device_id)",
+            "ALTER TABLE item_acl ADD COLUMN can_read INTEGER NOT NULL DEFAULT 1",
         ];
 
         foreach (var sql in statements)

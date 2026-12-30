@@ -174,6 +174,7 @@ public class ItemAclRule
     public string ItemId { get; set; } = string.Empty;
     public string PrincipalType { get; set; } = PrincipalTypes.Everyone;
     public string PrincipalId { get; set; } = string.Empty;
+    public bool CanRead { get; set; } = true;
     public bool CanEdit { get; set; }
     public bool CanDelete { get; set; }
     public bool CanAdd { get; set; }
