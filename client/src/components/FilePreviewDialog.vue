@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { Download, X } from 'lucide-vue-next'
+import DOMPurify from 'dompurify'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { errorMessage } from '../lib/api'
 import { humanSize, kindOfAttachment } from '../lib/attachments'
@@ -13,23 +14,39 @@ const props = defineProps<{
 const emit = defineEmits<{ close: [] }>()
 
 const kind = computed(() => props.attachment.kind ?? kindOfAttachment(props.attachment))
+const ext = computed(() => props.attachment.name.split('.').pop()?.toLowerCase() ?? '')
+const previewableDoc = computed(() => kind.value === 'doc' && ext.value === 'docx')
+const previewableSheet = computed(() => kind.value === 'sheet' && ['xlsx', 'xls'].includes(ext.value))
 const loading = ref(false)
 const error = ref('')
 const url = ref('')
 const textPreview = ref('')
-const tooLargeText = ref(false)
+const previewHtml = ref('')
+const sheets = ref<Array<{ name: string; html: string }>>([])
+const activeSheet = ref(0)
+const limitMessage = ref('')
 const TEXT_PREVIEW_LIMIT = 1024 * 1024
+const OFFICE_PREVIEW_LIMIT = 30 * 1024 * 1024
 
 async function load() {
   error.value = ''
   url.value = ''
   textPreview.value = ''
-  tooLargeText.value = false
-  if (kind.value === 'doc' || kind.value === 'sheet' || kind.value === 'slide' || kind.value === 'file') {
+  previewHtml.value = ''
+  sheets.value = []
+  activeSheet.value = 0
+  limitMessage.value = ''
+  const basic =
+    ['image', 'audio', 'video', 'pdf', 'text'].includes(kind.value) ||
+    previewableDoc.value ||
+    previewableSheet.value
+  if (!basic) return
+  if (kind.value === 'text' && props.attachment.size > TEXT_PREVIEW_LIMIT) {
+    limitMessage.value = '文本文件较大（超过 1 MB），请保存到本地后查看。'
     return
   }
-  if (kind.value === 'text' && props.attachment.size > TEXT_PREVIEW_LIMIT) {
-    tooLargeText.value = true
+  if ((previewableDoc.value || previewableSheet.value) && props.attachment.size > OFFICE_PREVIEW_LIMIT) {
+    limitMessage.value = 'Office 文件较大（超过 30 MB），请保存到本地后用系统应用打开。'
     return
   }
   loading.value = true
@@ -42,6 +59,21 @@ async function load() {
       if (textPreview.value.length > 200_000) {
         textPreview.value = `${textPreview.value.slice(0, 200_000)}\n\n…（内容较长，已截断预览）`
       }
+    } else if (previewableDoc.value) {
+      const response = await fetch(resolved)
+      const arrayBuffer = await response.arrayBuffer()
+      const mammoth = await import('mammoth')
+      const result = await mammoth.convertToHtml({ arrayBuffer })
+      previewHtml.value = DOMPurify.sanitize(result.value)
+    } else if (previewableSheet.value) {
+      const response = await fetch(resolved)
+      const arrayBuffer = await response.arrayBuffer()
+      const XLSX = await import('xlsx')
+      const workbook = XLSX.read(arrayBuffer, { type: 'array' })
+      sheets.value = workbook.SheetNames.map((name) => ({
+        name,
+        html: DOMPurify.sanitize(XLSX.utils.sheet_to_html(workbook.Sheets[name], { editable: false })),
+      }))
     }
   } catch (e) {
     error.value = errorMessage(e)
@@ -91,9 +123,23 @@ onBeforeUnmount(() => {
         <p>{{ error }}</p>
         <button class="mini-btn" @click="load">重试</button>
       </div>
-      <p v-else-if="tooLargeText" class="hint">文本文件较大（超过 1 MB），请保存到本地后查看。</p>
+      <p v-else-if="limitMessage" class="hint">{{ limitMessage }}</p>
       <iframe v-else-if="kind === 'pdf' && url" :src="url" class="preview-pdf" title="PDF 预览" />
       <pre v-else-if="kind === 'text' && url" class="preview-text">{{ textPreview || '（空文件）' }}</pre>
+      <div v-else-if="previewHtml" class="preview-docx" v-html="previewHtml" />
+      <div v-else-if="sheets.length" class="preview-sheets">
+        <div class="sheet-tabs">
+          <button
+            v-for="(sheet, index) in sheets"
+            :key="sheet.name"
+            :class="{ active: index === activeSheet }"
+            @click="activeSheet = index"
+          >
+            {{ sheet.name }}
+          </button>
+        </div>
+        <div class="preview-xlsx" v-html="sheets[activeSheet]?.html" />
+      </div>
       <img v-else-if="kind === 'image' && url" :src="url" class="preview-image" :alt="attachment.name" />
       <audio v-else-if="kind === 'audio' && url" :src="url" controls class="preview-audio" />
       <video v-else-if="kind === 'video' && url" :src="url" controls class="preview-video" />
@@ -151,6 +197,76 @@ onBeforeUnmount(() => {
   line-height: 1.65;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.preview-docx,
+.preview-xlsx {
+  max-height: 62vh;
+  overflow: auto;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fff;
+  color: #1f2328;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.preview-docx :deep(h1),
+.preview-docx :deep(h2),
+.preview-docx :deep(h3) {
+  margin: 0.7em 0 0.4em;
+}
+
+.preview-docx :deep(p) {
+  margin: 0.5em 0;
+}
+
+.preview-docx :deep(img) {
+  max-width: 100%;
+  height: auto;
+}
+
+.preview-docx :deep(table),
+.preview-xlsx :deep(table) {
+  border-collapse: collapse;
+  margin: 8px 0;
+  max-width: 100%;
+}
+
+.preview-docx :deep(td),
+.preview-docx :deep(th),
+.preview-xlsx :deep(td),
+.preview-xlsx :deep(th) {
+  border: 1px solid #d0d7de;
+  padding: 4px 8px;
+  vertical-align: top;
+}
+
+.preview-sheets {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sheet-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.sheet-tabs button {
+  padding: 4px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--text-soft);
+  background: var(--bg-soft);
+}
+
+.sheet-tabs button.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
 }
 
 .preview-audio {

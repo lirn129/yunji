@@ -18,10 +18,13 @@
     "@tauri-apps/plugin-dialog": "^2.8.4",
     "@tauri-apps/plugin-notification": "^2.8.1",
     "@tauri-apps/plugin-opener": "^2.7.3",
+    "dompurify": "^3.5.2",
     "lucide-vue-next": "^1.0.0",
+    "mammoth": "^1.13.1",
     "pinia": "^4.1.0",
     "qrcode": "^1.5.4",
-    "vue": "^3.5.44"
+    "vue": "^3.5.44",
+    "xlsx": "^0.18.5"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.12.6",
