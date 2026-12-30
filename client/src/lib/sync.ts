@@ -3,7 +3,7 @@ import { ApiError, api, deviceId } from './api'
 import { recordAudit } from './audit'
 import { threeWayMerge } from './merge'
 import { omkChain } from './orgkeys'
-import type { ItemRow, OrgRow, RemoteItem } from './types'
+import type { AclInfo, ItemRow, OrgDetail, OrgRow, RemoteItem } from './types'
 
 export interface SyncResult {
   pushed: number
@@ -61,6 +61,19 @@ async function openRemote(org: OrgRow, remote: RemoteItem): Promise<Opened | nul
         // 换下一种密钥
       }
     }
+  }
+  // 受限读取条目：使用按成员 X25519 公钥封装的条目密钥
+  try {
+    const payload = await invoke<string>('open_item_envelopes', {
+      itemId: remote.itemId,
+      itemType: remote.type,
+      wrappedKey: remote.wrappedKey,
+      nonce: remote.nonce,
+      ciphertext: remote.ciphertext,
+    })
+    return { payload, scope: 'org' }
+  } catch {
+    // 不是封装格式或当前账号无权读取
   }
   return null
 }
@@ -274,6 +287,33 @@ export async function syncOrg(org: OrgRow): Promise<SyncResult> {
   let denied = 0
   let undecrypted = 0
 
+  let detailCache: OrgDetail | null = null
+  async function envelopeRecipients(itemId: string) {
+    let acl: AclInfo
+    try {
+      acl = (await api.getAcl(org.org_id, itemId)).data
+    } catch {
+      return null // 新条目尚未在服务端建立 ACL：沿用组织 OMK
+    }
+    if (!acl.rules.length) return null
+    if (!detailCache) detailCache = (await api.orgDetail(org.org_id)).data
+    const members = detailCache.members
+    const everyone = acl.rules.find((r) => r.principalType === 'everyone')
+    const canRead = (accountId: string): boolean => {
+      const rule = acl.rules.find((r) => r.principalType === 'user' && r.principalId === accountId) ?? everyone
+      return rule ? rule.canRead : true
+    }
+    const allowed = members.filter(
+      (m) => m.role === 'owner' || m.role === 'admin' || m.accountId === acl.createdBy || canRead(m.accountId),
+    )
+    if (allowed.length === members.length) return null
+    const recipients = allowed
+      .filter((m) => Boolean(m.encPublicKey))
+      .map((m) => ({ accountId: m.accountId, encPublicKey: m.encPublicKey as string }))
+    if (recipients.length === 0) throw new Error('读取受限条目没有可用的成员加密公钥')
+    return recipients
+  }
+
   const dirty = await invoke<ItemRow[]>('item_list_dirty', { orgId: org.org_id })
   for (const queued of dirty) {
     // 密码锁定且本次会话未解锁：跳过，等用户解锁
@@ -291,13 +331,24 @@ export async function syncOrg(org: OrgRow): Promise<SyncResult> {
           }
           pushed += 1
         } else {
-          const sealed = await invoke<Sealed>('seal_item_for_sync', {
-            itemId: item.item_id,
-            itemType: item.item_type,
-            scope: item.scope ?? 'org',
-            omk: org.omk,
-            payload: item.payload,
-          })
+          const recipients =
+            !item.locked && (item.scope ?? 'org') === 'org'
+              ? await envelopeRecipients(item.item_id)
+              : null
+          const sealed = recipients
+            ? await invoke<Sealed>('seal_item_envelopes', {
+                itemId: item.item_id,
+                itemType: item.item_type,
+                payload: item.payload,
+                recipients,
+              })
+            : await invoke<Sealed>('seal_item_for_sync', {
+                itemId: item.item_id,
+                itemType: item.item_type,
+                scope: item.scope ?? 'org',
+                omk: org.omk,
+                payload: item.payload,
+              })
           const res = await api.putItem(
             org.org_id,
             item.item_id,

@@ -958,6 +958,49 @@ fn item_root_key(state: &AppState, scope: &str, omk: &str) -> Result<String, Str
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EnvelopeRecipient {
+    account_id: String,
+    enc_public_key: String,
+}
+
+#[tauri::command]
+fn seal_item_envelopes(
+    item_id: String,
+    item_type: String,
+    payload: String,
+    recipients: Vec<EnvelopeRecipient>,
+) -> Result<crypto::SealedItem, String> {
+    let mut parsed = Vec::with_capacity(recipients.len());
+    for recipient in recipients {
+        let pk = crypto::b64_decode(&recipient.enc_public_key)?;
+        parsed.push((recipient.account_id, pk));
+    }
+    crypto::seal_item_envelopes(&item_id, &item_type, payload.as_bytes(), &parsed)
+}
+
+#[tauri::command]
+fn open_item_envelopes(
+    item_id: String,
+    item_type: String,
+    wrapped_key: String,
+    nonce: String,
+    ciphertext: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let keys = state.keys()?;
+    crypto::open_item_envelopes(
+        &keys.enc_secret,
+        &keys.account_id(),
+        &item_id,
+        &item_type,
+        &wrapped_key,
+        &nonce,
+        &ciphertext,
+    )
+}
+
 #[tauri::command]
 fn seal_item(
     scope: String,
@@ -1184,6 +1227,8 @@ pub fn run() {
             item_remove_password,
             item_adopt_locked,
             seal_item_for_sync,
+            seal_item_envelopes,
+            open_item_envelopes,
             seal_to_self,
             open_from_self,
             seal_item,

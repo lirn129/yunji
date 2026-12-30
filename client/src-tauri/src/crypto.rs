@@ -325,6 +325,99 @@ pub fn open_item(
     String::from_utf8(plaintext).map_err(|_| "明文不是合法 UTF-8".to_string())
 }
 
+pub const ITEM_ENVELOPE_MAGIC: &[u8; 4] = b"YJE1";
+
+/// 按成员封装条目密钥：wrapped_key = YJE1 || count || [id_len || accountId || env_len || env]...
+/// 每个 envelope 用成员的 X25519 公钥密封 item_key，AAD 绑定 item_id。
+pub fn seal_item_envelopes(
+    item_id: &str,
+    item_type: &str,
+    plaintext: &[u8],
+    recipients: &[(String, Vec<u8>)],
+) -> Result<SealedItem, String> {
+    if recipients.is_empty() {
+        return Err("没有可用的接收成员公钥".into());
+    }
+    let item_key = random_bytes::<32>();
+    let aad = item_aad(item_id, item_type);
+    let sealed = aes_encrypt(&item_key, plaintext, &aad)?;
+
+    let mut wrapped = Vec::new();
+    wrapped.extend_from_slice(ITEM_ENVELOPE_MAGIC);
+    wrapped.extend_from_slice(&(recipients.len() as u32).to_be_bytes());
+    for (account_id, pk) in recipients {
+        if pk.len() != 32 {
+            return Err(format!("成员 {account_id} 公钥长度不正确"));
+        }
+        let env = seal_to(pk, &item_key, item_id.as_bytes())?;
+        let id_bytes = account_id.as_bytes();
+        if id_bytes.len() > 255 {
+            return Err("accountId 过长".into());
+        }
+        wrapped.push(id_bytes.len() as u8);
+        wrapped.extend_from_slice(id_bytes);
+        wrapped.extend_from_slice(&(env.len() as u32).to_be_bytes());
+        wrapped.extend_from_slice(&env);
+    }
+    Ok(SealedItem {
+        wrapped_key: b64_encode(&wrapped),
+        nonce: b64_encode(&sealed[..12]),
+        ciphertext: b64_encode(&sealed[12..]),
+    })
+}
+
+pub fn open_item_envelopes(
+    own_enc_secret: &[u8; 32],
+    own_account_id: &str,
+    item_id: &str,
+    item_type: &str,
+    wrapped_key_b64: &str,
+    nonce_b64: &str,
+    ciphertext_b64: &str,
+) -> Result<String, String> {
+    let wrapped = b64_decode(wrapped_key_b64)?;
+    if wrapped.len() < 8 || &wrapped[..4] != ITEM_ENVELOPE_MAGIC {
+        return Err("不是成员封装格式".into());
+    }
+    let count = u32::from_be_bytes(wrapped[4..8].try_into().unwrap()) as usize;
+    let mut offset = 8usize;
+    let mut own_env: Option<Vec<u8>> = None;
+    for _ in 0..count {
+        if offset >= wrapped.len() {
+            return Err("封装数据损坏".into());
+        }
+        let id_len = wrapped[offset] as usize;
+        offset += 1;
+        if offset + id_len + 4 > wrapped.len() {
+            return Err("封装数据损坏".into());
+        }
+        let account_id = std::str::from_utf8(&wrapped[offset..offset + id_len])
+            .map_err(|_| "封装账号不是 UTF-8".to_string())?;
+        offset += id_len;
+        let env_len = u32::from_be_bytes(wrapped[offset..offset + 4].try_into().unwrap()) as usize;
+        offset += 4;
+        if offset + env_len > wrapped.len() {
+            return Err("封装数据损坏".into());
+        }
+        if account_id == own_account_id {
+            own_env = Some(wrapped[offset..offset + env_len].to_vec());
+        }
+        offset += env_len;
+    }
+    let env = own_env.ok_or_else(|| "当前账号不在读取权限成员内".to_string())?;
+    let key_bytes = open_from(own_enc_secret, &env, item_id.as_bytes())?;
+    let item_key: [u8; 32] = key_bytes
+        .try_into()
+        .map_err(|_| "条目密钥长度不正确".to_string())?;
+    let nonce = b64_decode(nonce_b64)?;
+    let ciphertext = b64_decode(ciphertext_b64)?;
+    let mut joined = Vec::with_capacity(nonce.len() + ciphertext.len());
+    joined.extend_from_slice(&nonce);
+    joined.extend_from_slice(&ciphertext);
+    let plaintext = aes_decrypt(&item_key, &joined, &item_aad(item_id, item_type))?;
+    String::from_utf8(plaintext).map_err(|_| "明文不是合法 UTF-8".to_string())
+}
+
 // -------------------------------------------------------------------- vault
 
 /// 组织子密钥：hkdf(OMK, "yunji/org/{tag}/v1")
@@ -508,6 +601,32 @@ mod tests {
         // 错误 OMK 必须失败
         let wrong = random_key_b64();
         assert!(open_item(&wrong, &item_id, "todo", &sealed.wrapped_key, &sealed.nonce, &sealed.ciphertext).is_err());
+    }
+
+    #[test]
+    fn item_envelopes_allow_only_authorized_members() {
+        let (alice, _) = generate_identity().unwrap();
+        let (bob, _) = generate_identity().unwrap();
+        let (eve, eve_id) = generate_identity().unwrap();
+        let item_id = uuid::Uuid::new_v4().to_string();
+        let payload = r#"{"title":"机密"}"#;
+        let recipients = vec![
+            ("alice".to_string(), alice.enc_public.to_vec()),
+            ("bob".to_string(), bob.enc_public.to_vec()),
+        ];
+        let sealed = seal_item_envelopes(&item_id, "note", payload.as_bytes(), &recipients).unwrap();
+        assert!(sealed.wrapped_key.len() > 32);
+        assert_eq!(
+            open_item_envelopes(&alice.enc_secret, "alice", &item_id, "note", &sealed.wrapped_key, &sealed.nonce, &sealed.ciphertext).unwrap(),
+            payload
+        );
+        assert_eq!(
+            open_item_envelopes(&bob.enc_secret, "bob", &item_id, "note", &sealed.wrapped_key, &sealed.nonce, &sealed.ciphertext).unwrap(),
+            payload
+        );
+        assert!(open_item_envelopes(&eve.enc_secret, "eve", &item_id, "note", &sealed.wrapped_key, &sealed.nonce, &sealed.ciphertext).is_err());
+        assert!(open_item_envelopes(&eve.enc_secret, &eve_id, &item_id, "note", &sealed.wrapped_key, &sealed.nonce, &sealed.ciphertext).is_err());
+        assert!(open_item_envelopes(&alice.enc_secret, "alice", &item_id, "note", "AAAA", &sealed.nonce, &sealed.ciphertext).is_err());
     }
 
     #[test]

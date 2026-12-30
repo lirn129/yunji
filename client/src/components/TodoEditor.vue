@@ -283,6 +283,12 @@ function toggle(entry: TodoEntry) {
   scheduleSave()
 }
 
+/** ACL 变更后按新的读取成员重新封装条目密钥并同步 */
+async function onAclSaved() {
+  await flush()
+  await session.sync()
+}
+
 async function remove() {
   if (!confirming.value) {
     confirming.value = true
@@ -631,7 +637,7 @@ onBeforeUnmount(() => {
       @close="previewAttachment = null"
     />
 
-    <ItemPermissions v-if="showAcl" :item="item" @close="showAcl = false" />
+    <ItemPermissions v-if="showAcl" :item="item" @close="showAcl = false" @saved="onAclSaved" />
     <CommentPanel v-if="showComments" :item="item" @close="showComments = false" />
     <ItemHistory v-if="showHistory" :item="item" @close="showHistory = false" />
     <ActionSheet

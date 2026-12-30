@@ -7,7 +7,7 @@ import { useSession } from '../stores/session'
 import { sortMembers } from '../lib/members'
 
 const props = defineProps<{ item: ItemRow }>()
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; saved: [] }>()
 const session = useSession()
 
 const loading = ref(true)
@@ -118,6 +118,7 @@ async function save() {
       }
     }
     await api.putAcl(org.org_id, props.item.item_id, rules)
+    emit('saved')
     emit('close')
   } catch (e) {
     error.value = errorMessage(e)
