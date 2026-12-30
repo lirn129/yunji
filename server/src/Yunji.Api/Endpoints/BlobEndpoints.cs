@@ -11,6 +11,7 @@ public static class BlobEndpoints
     public static RouteGroupBuilder MapBlobEndpoints(this RouteGroupBuilder group)
     {
         group.MapPost("/orgs/{orgId}/blobs", UploadAsync).RequireAuthorization();
+        group.MapGet("/orgs/{orgId}/storage", StorageAsync).RequireAuthorization();
         group.MapMethods("/orgs/{orgId}/blobs/{blobId}", ["HEAD"], HeadAsync).RequireAuthorization();
         group.MapGet("/orgs/{orgId}/blobs/{blobId}", DownloadAsync).RequireAuthorization();
         group.MapDelete("/orgs/{orgId}/blobs/{blobId}", DeleteAsync).RequireAuthorization();
@@ -38,6 +39,17 @@ public static class BlobEndpoints
         try { path = SafePath(options.BlobRoot, orgId, blobId); }
         catch (FormatException) { return ApiError.BadRequest("非法 ID"); }
 
+        var existing = await db.Blobs.FirstOrDefaultAsync(b => b.OrgId == orgId && b.BlobId == blobId, ct);
+        if (existing is not null)
+        {
+            return Results.Json(new { blobId, size = existing.Size, sha256 = Convert.ToBase64String(existing.Sha256) });
+        }
+
+        var used = await db.Blobs.Where(b => b.OrgId == orgId)
+            .SumAsync(b => (long?)b.Size, ct) ?? 0;
+        if (used >= options.OrgQuotaBytes)
+            return ApiError.Create(413, "quota_exceeded", $"组织附件空间已用完（上限 {options.OrgQuotaBytes / 1024 / 1024} MiB）");
+
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var temp = path + ".tmp";
 
@@ -58,6 +70,12 @@ public static class BlobEndpoints
                     File.Delete(temp);
                     return ApiError.Create(413, "payload_too_large", $"附件超过 {options.MaxBlobBytes / 1024 / 1024} MiB 限制");
                 }
+                if (used + total > options.OrgQuotaBytes)
+                {
+                    await fs.DisposeAsync();
+                    File.Delete(temp);
+                    return ApiError.Create(413, "quota_exceeded", $"组织附件空间不足（上限 {options.OrgQuotaBytes / 1024 / 1024} MiB）");
+                }
                 sha.AppendData(buffer, 0, read);
                 await fs.WriteAsync(buffer.AsMemory(0, read), ct);
             }
@@ -75,13 +93,6 @@ public static class BlobEndpoints
             return ApiError.BadRequest("附件内容为空");
         }
 
-        var existing = await db.Blobs.FirstOrDefaultAsync(b => b.OrgId == orgId && b.BlobId == blobId, ct);
-        if (existing is not null)
-        {
-            File.Delete(temp);
-            return Results.Json(new { blobId, size = existing.Size, sha256 = Convert.ToBase64String(existing.Sha256) });
-        }
-
         File.Move(temp, path, overwrite: true);
         db.Blobs.Add(new BlobRecord
         {
@@ -95,6 +106,22 @@ public static class BlobEndpoints
         await db.SaveChangesAsync(ct);
 
         return Results.Json(new { blobId, size = total, sha256 = Convert.ToBase64String(digest) }, statusCode: 201);
+    }
+
+    private static async Task<IResult> StorageAsync(string orgId, YunjiOptions options, YunjiDbContext db, HttpContext ctx, CancellationToken ct)
+    {
+        var me = await db.FindMembershipAsync(orgId, ctx.User.AccountId());
+        if (me is null) return ApiError.Forbidden("不是该组织成员");
+        var stats = await db.Blobs.Where(b => b.OrgId == orgId)
+            .GroupBy(_ => 1)
+            .Select(g => new { Used = g.Sum(b => (long?)b.Size) ?? 0, Count = g.Count() })
+            .FirstOrDefaultAsync(ct);
+        return Results.Json(new
+        {
+            used = stats?.Used ?? 0,
+            quota = options.OrgQuotaBytes,
+            blobCount = stats?.Count ?? 0,
+        });
     }
 
     private static async Task<IResult> HeadAsync(string orgId, string blobId, YunjiOptions options, YunjiDbContext db, HttpContext ctx, CancellationToken ct)

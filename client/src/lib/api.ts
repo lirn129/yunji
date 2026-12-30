@@ -300,6 +300,8 @@ export const api = {
     ),
   deleteBlob: (orgId: string, blobId: string) =>
     request(`/v1/orgs/${orgId}/blobs/${blobId}`, { method: 'DELETE' }),
+  storage: (orgId: string) =>
+    request<{ used: number; quota: number; blobCount: number }>(`/v1/orgs/${orgId}/storage`),
   transferOwner: (orgId: string, accountId: string) =>
     request<{ ownerId: string; myRole: string; targetRole: string }>(`/v1/orgs/${orgId}/transfer-owner`, {
       method: 'POST',

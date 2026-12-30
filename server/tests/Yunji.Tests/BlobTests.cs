@@ -70,6 +70,32 @@ public class BlobTests(ApiFactory factory) : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task Blob_EnforcesOrgQuota_AndReportsStorage()
+    {
+        var (http, orgId) = await OwnerAsync();
+        var first = new byte[150_000];
+        Random.Shared.NextBytes(first);
+        var upload1 = await UploadAsync(http, orgId, Guid.NewGuid().ToString(), first);
+        Assert.Equal(HttpStatusCode.Created, upload1.StatusCode);
+
+        var usage = await http.GetAsync($"/v1/orgs/{orgId}/storage");
+        Assert.Equal(HttpStatusCode.OK, usage.StatusCode);
+        using (var usageDoc = await usage.ReadJsonAsync())
+        {
+            Assert.Equal(150_000, usageDoc.RootElement.GetProperty("used").GetInt64());
+            Assert.Equal(200_000, usageDoc.RootElement.GetProperty("quota").GetInt64());
+            Assert.Equal(1, usageDoc.RootElement.GetProperty("blobCount").GetInt32());
+        }
+
+        var second = new byte[150_000];
+        Random.Shared.NextBytes(second);
+        var upload2 = await UploadAsync(http, orgId, Guid.NewGuid().ToString(), second);
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, upload2.StatusCode);
+        var body = await upload2.Content.ReadAsStringAsync();
+        Assert.Contains("quota_exceeded", body);
+    }
+
+    [Fact]
     public async Task Blob_RequiresMembership()
     {
         var (_, orgId) = await OwnerAsync();

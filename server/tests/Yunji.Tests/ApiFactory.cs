@@ -22,6 +22,7 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         builder.UseSetting("Yunji:BlobRoot", Path.Combine(_root, "blobs"));
         builder.UseSetting("Yunji:JwtSecret", JwtSecret);
         builder.UseSetting("Yunji:AuthRequestsPerMinute", "10000");
+        builder.UseSetting("Yunji:OrgQuotaBytes", "200000");
     }
 
     public HttpClient Anonymous() => CreateClient();

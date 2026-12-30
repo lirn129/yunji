@@ -108,6 +108,24 @@ describe('threeWayMerge', () => {
     expect(result.conflicts.some((c) => c.label === '负责人')).toBe(true)
   })
 
+  it('待办附件列表按 id 合并新增项', () => {
+    const base = JSON.stringify({ title: '清单', items: [], attachments: [] })
+    const local = JSON.stringify({ title: '清单', items: [], attachments: [{ id: 'a1', name: '图.png', size: 10 }] })
+    const remote = JSON.stringify({
+      title: '清单',
+      items: [],
+      attachments: [
+        { id: 'a1', name: '图.png', size: 10 },
+        { id: 'a2', name: '文档.pdf', size: 20 },
+      ],
+    })
+
+    const result = threeWayMerge('todo', base, local, remote)
+    expect(result.conflicts).toHaveLength(0)
+    const merged = JSON.parse(result.payload)
+    expect(merged.attachments.map((a: { id: string }) => a.id)).toEqual(['a1', 'a2'])
+  })
+
   it('缺少基线时安全返回冲突', () => {
     const local = JSON.stringify(note({ title: '本地' }))
     const remote = JSON.stringify(note({ title: '远端' }))

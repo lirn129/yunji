@@ -69,6 +69,10 @@ function todoMarkdown(payload: TodoPayload, meta: ItemRow): string {
     const repeat = entry.repeat && entry.repeat !== 'none' ? `  🔁 ${entry.repeat}` : ''
     lines.push(`- ${box} ${entry.text}${due}${repeat}`)
   }
+  if (payload.attachments?.length) {
+    lines.push('', '## 附件', '')
+    for (const att of payload.attachments) lines.push(`- ${att.name}（${att.size} B）`)
+  }
   lines.push('', '---', `导出时间：${new Date().toISOString()}，条目：${meta.item_id}`)
   return lines.join('\n')
 }
@@ -105,14 +109,12 @@ export async function exportPlaintext(org: OrgRow): Promise<ExportResult | null>
 
     // 正文里的 yunji://file/<id> 引用导出为相对路径，Markdown 可直接打开附件
     const attachmentPaths = new Map<string, string>()
-    if (item.item_type === 'note') {
-      for (const attachment of (payload as NotePayload).attachments ?? []) {
-        const sealed = await downloadBlob(org.org_id, attachment.id)
-        const plain = await openAttachment(org, item.scope ?? 'org', attachment.id, sealed)
-        const relative = uniquePath(`attachments/${safeFileName(attachment.name, attachment.id)}`)
-        attachmentPaths.set(attachment.id, relative)
-        files.push({ path: relative, data: plain })
-      }
+    for (const attachment of payload.attachments ?? []) {
+      const sealed = await downloadBlob(org.org_id, attachment.id)
+      const plain = await openAttachment(org, item.scope ?? 'org', attachment.id, sealed)
+      const relative = uniquePath(`attachments/${safeFileName(attachment.name, attachment.id)}`)
+      attachmentPaths.set(attachment.id, relative)
+      files.push({ path: relative, data: plain })
     }
 
     if (item.item_type === 'note' && 'body' in payload && typeof payload.body === 'string') {

@@ -95,6 +95,12 @@ function diffTodo(before: TodoPayload, after: TodoPayload): AuditChange[] {
   if (reassigned.length) changes.push({ field: '负责人', assigneeChanges: reassigned })
   if (edited.length) changes.push({ field: '修改待办文本', added: edited })
 
+  const beforeFiles = new Map((before.attachments ?? []).map((a) => [a.id, a.name]))
+  const afterFiles = new Map((after.attachments ?? []).map((a) => [a.id, a.name]))
+  const addedFiles = [...afterFiles].filter(([id]) => !beforeFiles.has(id)).map(([, name]) => name)
+  const removedFiles = [...beforeFiles].filter(([id]) => !afterFiles.has(id)).map(([, name]) => name)
+  if (addedFiles.length || removedFiles.length) changes.push({ field: '附件', added: addedFiles, removed: removedFiles })
+
   if (Boolean(before.pinned) !== Boolean(after.pinned)) {
     changes.push({ field: '置顶', before: before.pinned ? '是' : '否', after: after.pinned ? '是' : '否' })
   }

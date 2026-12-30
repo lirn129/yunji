@@ -279,11 +279,13 @@ function searchable(item: ItemRow): string {
     title?: string
     body?: string
     items?: Array<{ text: string; assignee?: string | null }>
+    attachments?: Array<{ name: string }>
   }
   return [
     parsed.title ?? '',
     parsed.body ?? '',
     ...(parsed.items ?? []).flatMap((i) => [i.text, assigneeName(i.assignee)]),
+    ...(parsed.attachments ?? []).map((a) => a.name),
   ]
     .join(' ')
     .toLowerCase()

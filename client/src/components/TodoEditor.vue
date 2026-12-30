@@ -1,14 +1,21 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import type { ItemRow, ItemScope, OrgDetail, TodoEntry, TodoPayload } from '../lib/types'
+import { invoke } from '@tauri-apps/api/core'
+import { open, save } from '@tauri-apps/plugin-dialog'
+import type { Attachment, ItemRow, ItemScope, OrgDetail, TodoEntry, TodoPayload } from '../lib/types'
 import { REPEAT_OPTIONS, nextOccurrence, normalizeRepeat } from '../lib/repeat'
 import { useSession } from '../stores/session'
 import { formatMetaTime, loadItemMeta, loadOrgMembers } from '../lib/meta'
 import { sortMembers } from '../lib/members'
 import { useEditLock } from '../lib/editLock'
+import { api, downloadBlob, errorMessage } from '../lib/api'
+import { openAttachment } from '../lib/blobCrypto'
+import { b64ToBlobUrl, mimeFromName } from '../lib/files'
+import { humanSize, kindOfAttachment, MAX_ATTACHMENT_BYTES } from '../lib/attachments'
 import ItemPermissions from './ItemPermissions.vue'
 import ItemHistory from './ItemHistory.vue'
 import CommentPanel from './CommentPanel.vue'
+import FilePreviewDialog from './FilePreviewDialog.vue'
 import ActionSheet from './ActionSheet.vue'
 import { CalendarClock, EyeOff, GitMerge, Globe, History, KeyRound, Lock, MessageSquare, MoreHorizontal, Pin, ShieldCheck, Trash2, Unlock, Users } from 'lucide-vue-next'
 import PasswordMenu from './PasswordMenu.vue'
@@ -37,6 +44,7 @@ function parse(payload: string): TodoPayload {
       })),
       pinned: parsed.pinned ?? false,
       editingLocked: parsed.editingLocked ?? false,
+      attachments: parsed.attachments ?? [],
       ...(parsed.tags ? { tags: parsed.tags } : {}),
       conflictOf: parsed.conflictOf,
       conflictAt: parsed.conflictAt,
@@ -65,6 +73,10 @@ const showSheet = ref(false)
 const expandedMeta = ref<Record<string, boolean>>({})
 const titleRef = ref<HTMLTextAreaElement | null>(null)
 const members = ref<OrgDetail['members']>([])
+const attaching = ref(false)
+const attachmentError = ref('')
+const previewAttachment = ref<Attachment | null>(null)
+const mediaUrls = new Map<string, Promise<string>>()
 
 function memberName(accountId: string): string {
   const member = members.value.find((m) => m.accountId === accountId)
@@ -275,6 +287,102 @@ async function remove() {
   await session.deleteItem(props.item.item_id)
 }
 
+async function resolveAttachment(attachment: Attachment): Promise<string> {
+  const cached = mediaUrls.get(attachment.id)
+  if (cached) return cached
+  const org = session.currentOrg
+  if (!org) throw new Error('尚未选择组织')
+  const pending = (async () => {
+    const sealed = await downloadBlob(org.org_id, attachment.id)
+    const plain = await openAttachment(org, scope.value, attachment.id, sealed)
+    return b64ToBlobUrl(plain, attachment.mime || mimeFromName(attachment.name))
+  })()
+  mediaUrls.set(attachment.id, pending)
+  try {
+    return await pending
+  } catch (error) {
+    mediaUrls.delete(attachment.id)
+    throw error
+  }
+}
+
+function releaseAttachmentUrl(id: string) {
+  const pending = mediaUrls.get(id)
+  if (!pending) return
+  mediaUrls.delete(id)
+  void pending.then((url) => URL.revokeObjectURL(url)).catch(() => undefined)
+}
+
+async function addTodoAttachment() {
+  if (readOnly.value) return requestUnlock()
+  const org = session.currentOrg
+  if (!org) return
+  attachmentError.value = ''
+  const picked = await open({ multiple: false, title: '选择要加密上传的附件' })
+  const path = Array.isArray(picked) ? picked[0] : picked
+  if (!path) return
+  attaching.value = true
+  try {
+    const id = crypto.randomUUID()
+    const name = path.split(/[\\/]/).pop() || '附件'
+    const mime = mimeFromName(name)
+    const size = await invoke<number>('upload_attachment_file', {
+      path,
+      orgId: org.org_id,
+      blobId: id,
+      scope: scope.value,
+      omk: scope.value === 'org' ? org.omk : null,
+    })
+    if (size > MAX_ATTACHMENT_BYTES) throw new Error('文件超过 100 MiB 限制')
+    const attachment: Attachment = { id, name, size, mime, kind: kindOfAttachment({ name, mime }) }
+    draft.attachments = [...(draft.attachments ?? []), attachment]
+    scheduleSave()
+  } catch (error) {
+    attachmentError.value = errorMessage(error)
+  } finally {
+    attaching.value = false
+  }
+}
+
+async function downloadTodoAttachment(attachment: Attachment) {
+  const org = session.currentOrg
+  if (!org) return
+  attachmentError.value = ''
+  try {
+    const sealed = await downloadBlob(org.org_id, attachment.id)
+    const plain = await openAttachment(org, scope.value, attachment.id, sealed)
+    const target = await save({ defaultPath: attachment.name })
+    if (!target) return
+    await invoke('save_file', { path: target, data: plain })
+  } catch (error) {
+    attachmentError.value = errorMessage(error)
+  }
+}
+
+function openTodoAttachmentPreview(attachment: Attachment) {
+  previewAttachment.value = attachment
+}
+
+async function removeTodoAttachment(attachment: Attachment) {
+  if (readOnly.value) return requestUnlock()
+  draft.attachments = (draft.attachments ?? []).filter((a) => a.id !== attachment.id)
+  scheduleSave()
+  const org = session.currentOrg
+  if (org) {
+    const usedElsewhere =
+      session.items.some((item) => item.item_id !== props.item.item_id && item.payload.includes(attachment.id)) ||
+      session.deletedItems.some((item) => item.item_id !== props.item.item_id && item.payload.includes(attachment.id))
+    if (!usedElsewhere) {
+      try {
+        await api.deleteBlob(org.org_id, attachment.id)
+      } catch {
+        // 忽略：可能已被其他设备删除
+      }
+    }
+  }
+  releaseAttachmentUrl(attachment.id)
+}
+
 onMounted(async () => {
   const org = session.currentOrg
   if (!org) return
@@ -290,6 +398,10 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   window.clearTimeout(timer)
   if (!saved.value) void flush()
+  for (const pending of mediaUrls.values()) {
+    void pending.then((url) => URL.revokeObjectURL(url)).catch(() => undefined)
+  }
+  mediaUrls.clear()
 })
 </script>
 
@@ -436,6 +548,31 @@ onBeforeUnmount(() => {
       </div>
       <button class="add" @click="addItem">＋ 添加一项</button>
     </div>
+
+    <div class="attach">
+      <div class="attach-head">
+        <span>附件 {{ draft.attachments?.length ?? 0 }}</span>
+        <button class="attach-add" :disabled="attaching" @click="addTodoAttachment">
+          {{ attaching ? '加密上传中…' : '＋ 添加附件' }}
+        </button>
+      </div>
+      <div v-for="attachment in draft.attachments ?? []" :key="attachment.id" class="attach-row">
+        <span class="attach-name">{{ attachment.name }}</span>
+        <span class="attach-size">{{ humanSize(attachment.size) }}</span>
+        <button @click="openTodoAttachmentPreview(attachment)">预览</button>
+        <button @click="downloadTodoAttachment(attachment)">保存</button>
+        <button class="attach-remove" @click="removeTodoAttachment(attachment)">✕</button>
+      </div>
+      <p v-if="attachmentError" class="attach-error">{{ attachmentError }}</p>
+    </div>
+
+    <FilePreviewDialog
+      v-if="previewAttachment"
+      :attachment="previewAttachment"
+      :resolve="resolveAttachment"
+      :download="downloadTodoAttachment"
+      @close="previewAttachment = null"
+    />
 
     <ItemPermissions v-if="showAcl" :item="item" @close="showAcl = false" />
     <CommentPanel v-if="showComments" :item="item" @close="showComments = false" />
@@ -794,6 +931,75 @@ onBeforeUnmount(() => {
   padding: 8px 6px;
   margin-top: 6px;
   border-radius: 8px;
+}
+
+.attach {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+  margin-top: 10px;
+}
+
+.attach-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.attach-add {
+  font-size: 12px;
+  color: var(--accent);
+  padding: 3px 8px;
+  border-radius: 6px;
+}
+
+.attach-add:hover:not(:disabled) {
+  background: var(--accent-soft);
+}
+
+.attach-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 4px;
+  font-size: 12.5px;
+}
+
+.attach-row:hover {
+  background: var(--bg-soft);
+  border-radius: 6px;
+}
+
+.attach-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attach-size {
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+.attach-row button {
+  color: var(--accent);
+  font-size: 12px;
+  padding: 2px 6px;
+  border-radius: 5px;
+}
+
+.attach-remove {
+  color: var(--text-faint) !important;
+}
+
+.attach-error {
+  color: var(--danger);
+  font-size: 12px;
+  margin: 6px 0 0;
 }
 
 .add:hover {

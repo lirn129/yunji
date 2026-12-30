@@ -8,6 +8,7 @@ import { openAttachment, sealAttachment } from '../lib/blobCrypto'
 import { b64ToBlobUrl, bytesToB64, formatSize, mimeFromName } from '../lib/files'
 import {
   attachmentRef,
+  humanSize,
   kindOfAttachment,
   MAX_ATTACHMENT_BYTES,
   referencedAttachmentIds,
@@ -63,6 +64,7 @@ const tagInput = ref('')
 const thumbs = reactive<Record<string, string>>({})
 const zoom = ref<{ attachment: Attachment; url: string } | null>(null)
 const previewAttachment = ref<Attachment | null>(null)
+const storageInfo = ref<{ used: number; quota: number } | null>(null)
 const showAcl = ref(false)
 const metaLine = ref('')
 const showHistory = ref(false)
@@ -305,6 +307,17 @@ function openZoom(attachment: Attachment) {
   void openAttachmentPreview(attachment)
 }
 
+async function loadStorageInfo() {
+  const org = session.currentOrg
+  if (!org) return
+  try {
+    const res = await api.storage(org.org_id)
+    storageInfo.value = { used: res.data.used, quota: res.data.quota }
+  } catch {
+    // 配额信息不可用时不影响编辑
+  }
+}
+
 function insertAttachmentIntoBody(attachment: Attachment) {
   if (readOnly.value) return requestUnlock()
   attachmentError.value = ''
@@ -349,6 +362,7 @@ async function addAttachment(insertInline = false) {
     if (insertInline) insertAttachmentIntoBody(attachment)
     scheduleSave()
     if (attachment.kind === 'image') void loadThumb(attachment)
+    void loadStorageInfo()
   } catch (error) {
     attachmentError.value = errorMessage(error)
   } finally {
@@ -381,6 +395,7 @@ async function uploadImageFile(file: File): Promise<string> {
   draft.attachments = [...(draft.attachments ?? []), attachment]
   scheduleSave()
   if (attachment.kind === 'image') void loadThumb(attachment)
+  void loadStorageInfo()
   return attachmentRef(id)
 }
 
@@ -423,6 +438,7 @@ async function removeAttachment(attachment: Attachment) {
     }
   }
   releaseAttachmentUrl(attachment.id)
+  void loadStorageInfo()
 }
 
 async function remove() {
@@ -437,6 +453,7 @@ async function remove() {
 
 onMounted(async () => {
   loadAllThumbs()
+  void loadStorageInfo()
   const org = session.currentOrg
   if (!org) return
   const meta = await loadItemMeta(org.org_id, props.item.item_id, props.item.updated_at)
@@ -580,7 +597,12 @@ onBeforeUnmount(() => {
 
     <div class="attach">
       <div class="attach-head">
-        <span>附件 {{ draft.attachments?.length ?? 0 }} · 支持图片/音频/视频/文档，正文内可插入</span>
+        <span>
+          附件 {{ draft.attachments?.length ?? 0 }} · 支持图片/音频/视频/文档
+          <template v-if="storageInfo">
+            · 组织空间 {{ humanSize(storageInfo.used) }} / {{ humanSize(storageInfo.quota) }}
+          </template>
+        </span>
         <div class="attach-actions">
           <button class="attach-add" :disabled="attaching" @click="addAttachment(true)">
             {{ attaching ? '加密上传中…' : '＋ 插入文件' }}

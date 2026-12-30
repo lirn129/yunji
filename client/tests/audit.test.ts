@@ -45,6 +45,23 @@ describe('audit computeDiff', () => {
     expect(fields).toContain('修改待办文本')
   })
 
+  it('待办附件增删可识别', () => {
+    const before = JSON.stringify({
+      title: '清单',
+      items: [],
+      attachments: [{ id: 'a1', name: '旧图.png', size: 10 }],
+    })
+    const after = JSON.stringify({
+      title: '清单',
+      items: [],
+      attachments: [{ id: 'a2', name: '新文档.pdf', size: 20 }],
+    })
+    const change = computeDiff('todo', before, after).find((c) => c.field === '附件')
+    expect(change).toBeDefined()
+    expect(change?.added).toEqual(['新文档.pdf'])
+    expect(change?.removed).toEqual(['旧图.png'])
+  })
+
   it('无变化或不可解析的基线返回空差异', () => {
     const same = JSON.stringify({ title: '同', body: '内容', tags: [], attachments: [] })
     expect(computeDiff('note', same, same)).toEqual([])

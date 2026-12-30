@@ -429,7 +429,7 @@ function mergeNote(base: Dict, local: Dict, remote: Dict, conflicts: MergeConfli
 
 function mergeTodo(base: Dict, local: Dict, remote: Dict, conflicts: MergeConflict[]): Dict {
   const out: Dict = {}
-  const handled = new Set(['title', 'items', 'tags', 'pinned', 'editingLocked', 'conflictOf', 'conflictAt'])
+  const handled = new Set(['title', 'items', 'tags', 'attachments', 'pinned', 'editingLocked', 'conflictOf', 'conflictAt'])
   if ('title' in base || 'title' in local || 'title' in remote) {
     out.title = mergeTextValue(base.title, local.title, remote.title, 'title', '标题', conflicts)
   }
@@ -446,6 +446,17 @@ function mergeTodo(base: Dict, local: Dict, remote: Dict, conflicts: MergeConfli
   }
   if ('tags' in base || 'tags' in local || 'tags' in remote) {
     out.tags = mergeTags(base.tags, local.tags, remote.tags)
+  }
+  if ('attachments' in base || 'attachments' in local || 'attachments' in remote) {
+    out.attachments = mergeById(
+      base.attachments,
+      local.attachments,
+      remote.attachments,
+      'attachments',
+      '附件',
+      (b, l, r, path) => mergeAttachmentEntry(b, l, r, path, conflicts),
+      conflicts,
+    )
   }
   for (const key of ['pinned', 'editingLocked', 'conflictOf', 'conflictAt'] as const) {
     if (key in base || key in local || key in remote) {

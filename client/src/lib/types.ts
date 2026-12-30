@@ -84,6 +84,7 @@ export interface TodoPayload {
   items: TodoEntry[]
   pinned?: boolean
   tags?: string[]
+  attachments?: Attachment[]
   editingLocked?: boolean
   conflictOf?: string
   conflictAt?: string

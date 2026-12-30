@@ -11,6 +11,8 @@ public sealed class YunjiOptions
     public string BlobRoot { get; init; } = "data/blobs";
     public long MaxItemBytes { get; init; } = 1024 * 1024;
     public long MaxBlobBytes { get; init; } = 100L * 1024 * 1024;
+    /// <summary>单个组织可占用的附件密文总空间，默认 5 GiB。</summary>
+    public long OrgQuotaBytes { get; init; } = 5L * 1024 * 1024 * 1024;
     public string AdminDatabase { get; init; } = string.Empty;
     public int AuthRequestsPerMinute { get; init; } = 30;
 
@@ -37,6 +39,7 @@ public sealed class YunjiOptions
             BlobRoot = section["BlobRoot"] ?? "data/blobs",
             MaxItemBytes = long.TryParse(section["MaxItemBytes"], out var mi) ? mi : 1024 * 1024,
             MaxBlobBytes = long.TryParse(section["MaxBlobBytes"], out var mb) ? mb : 100L * 1024 * 1024,
+            OrgQuotaBytes = long.TryParse(section["OrgQuotaBytes"], out var oq) ? oq : 5L * 1024 * 1024 * 1024,
             AdminDatabase = section["AdminDatabase"] ?? string.Empty,
             AuthRequestsPerMinute = int.TryParse(section["AuthRequestsPerMinute"], out var ar) ? ar : 30,
         };
