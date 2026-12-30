@@ -5890,6 +5890,7 @@ dependencies = [
  "argon2",
  "base64 0.22.1",
  "bs58",
+ "bytes",
  "crc32fast",
  "ed25519-dalek",
  "futures-util",

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { open, save } from '@tauri-apps/plugin-dialog'
 import type { Attachment, ItemRow, ItemScope, NotePayload } from '../lib/types'
 import { api, downloadBlob, errorMessage, uploadBlob } from '../lib/api'
@@ -65,6 +66,10 @@ const thumbs = reactive<Record<string, string>>({})
 const zoom = ref<{ attachment: Attachment; url: string } | null>(null)
 const previewAttachment = ref<Attachment | null>(null)
 const storageInfo = ref<{ used: number; quota: number } | null>(null)
+const uploadProgress = ref<{ stage: string; progress: number } | null>(null)
+const activeUploadId = ref('')
+const pendingUpload = ref<{ path: string; name: string; insertInline: boolean; blobId: string } | null>(null)
+let unlistenUpload: UnlistenFn | undefined
 const showAcl = ref(false)
 const metaLine = ref('')
 const showHistory = ref(false)
@@ -329,30 +334,26 @@ function insertAttachmentIntoBody(attachment: Attachment) {
 }
 
 /** 文件选择上传：加密与上传在 Rust 侧完成，正文可以立即插入引用。 */
-async function addAttachment(insertInline = false) {
-  if (readOnly.value) return requestUnlock()
+async function runAttachmentUpload(path: string, name: string, insertInline: boolean, blobId: string) {
   const org = session.currentOrg
   if (!org) return
-  attachmentError.value = ''
-  const picked = await open({ multiple: false, title: '选择要加密上传的文件' })
-  const path = Array.isArray(picked) ? picked[0] : picked
-  if (!path) return
-
+  activeUploadId.value = blobId
+  pendingUpload.value = { path, name, insertInline, blobId }
+  uploadProgress.value = { stage: '准备上传', progress: 0 }
   attaching.value = true
+  attachmentError.value = ''
   try {
-    const id = crypto.randomUUID()
-    const name = path.split(/[\\/]/).pop() || '附件'
     const mime = mimeFromName(name)
     const size = await invoke<number>('upload_attachment_file', {
       path,
       orgId: org.org_id,
-      blobId: id,
+      blobId,
       scope: scope.value,
       omk: scope.value === 'org' ? org.omk : null,
     })
     if (size > MAX_ATTACHMENT_BYTES) throw new Error('文件超过 100 MiB 限制')
     const attachment: Attachment = {
-      id,
+      id: blobId,
       name,
       size,
       mime,
@@ -363,11 +364,36 @@ async function addAttachment(insertInline = false) {
     scheduleSave()
     if (attachment.kind === 'image') void loadThumb(attachment)
     void loadStorageInfo()
+    pendingUpload.value = null
   } catch (error) {
-    attachmentError.value = errorMessage(error)
+    const message = errorMessage(error)
+    attachmentError.value = message.includes('已取消上传') ? '已取消上传，可点击重试' : message
   } finally {
     attaching.value = false
+    activeUploadId.value = ''
+    uploadProgress.value = null
   }
+}
+
+async function addAttachment(insertInline = false) {
+  if (readOnly.value) return requestUnlock()
+  if (attaching.value) return
+  attachmentError.value = ''
+  const picked = await open({ multiple: false, title: '选择要加密上传的文件' })
+  const path = Array.isArray(picked) ? picked[0] : picked
+  if (!path) return
+  const name = path.split(/[\\/]/).pop() || '附件'
+  await runAttachmentUpload(path, name, insertInline, crypto.randomUUID())
+}
+
+function cancelUpload() {
+  if (activeUploadId.value) void invoke('cancel_attachment_upload', { blobId: activeUploadId.value })
+}
+
+function retryUpload() {
+  const pending = pendingUpload.value
+  if (!pending || attaching.value) return
+  void runAttachmentUpload(pending.path, pending.name, pending.insertInline, pending.blobId)
 }
 
 /** 编辑器内粘贴/拖拽图片上传，返回可写入 Markdown 的 yunji:// 引用。 */
@@ -454,6 +480,13 @@ async function remove() {
 onMounted(async () => {
   loadAllThumbs()
   void loadStorageInfo()
+  unlistenUpload = await listen<{ blobId: string; stage: string; progress: number }>(
+    'attachment-upload',
+    (event) => {
+      if (event.payload.blobId !== activeUploadId.value) return
+      uploadProgress.value = { stage: event.payload.stage, progress: event.payload.progress }
+    },
+  )
   const org = session.currentOrg
   if (!org) return
   const meta = await loadItemMeta(org.org_id, props.item.item_id, props.item.updated_at)
@@ -467,6 +500,7 @@ watch(
 onBeforeUnmount(() => {
   window.clearTimeout(timer)
   if (!saved.value) void flush()
+  unlistenUpload?.()
   for (const pending of mediaUrls.values()) {
     void pending.then((url) => URL.revokeObjectURL(url)).catch(() => undefined)
   }
@@ -612,6 +646,13 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </div>
+      <div v-if="attaching && uploadProgress" class="upload-row">
+        <div class="upload-bar">
+          <span :style="{ width: `${Math.round(uploadProgress.progress * 100)}%` }" />
+        </div>
+        <span class="upload-stage">{{ uploadProgress.stage }} {{ Math.round(uploadProgress.progress * 100) }}%</span>
+        <button class="upload-cancel" @click="cancelUpload">取消</button>
+      </div>
 
       <div v-if="imageAttachments.length" class="thumbs">
         <div v-for="attachment in imageAttachments" :key="attachment.id" class="thumb-wrap">
@@ -639,7 +680,10 @@ onBeforeUnmount(() => {
         <button class="attach-remove" @click="removeAttachment(attachment)">✕</button>
       </div>
 
-      <p v-if="attachmentError" class="attach-error">{{ attachmentError }}</p>
+      <div v-if="attachmentError" class="attach-error">
+        <span>{{ attachmentError }}</span>
+        <button v-if="pendingUpload && !attaching" class="upload-retry" @click="retryUpload">重试上传</button>
+      </div>
     </div>
 
     <FilePreviewDialog
@@ -1028,9 +1072,57 @@ onBeforeUnmount(() => {
 }
 
 .attach-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
   color: var(--danger);
   font-size: 12px;
   margin: 6px 0 0;
+}
+
+.upload-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--text-soft);
+}
+
+.upload-bar {
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  overflow: hidden;
+}
+
+.upload-bar span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.15s linear;
+}
+
+.upload-stage {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.upload-cancel,
+.upload-retry {
+  font-size: 11.5px;
+  color: var(--accent);
+  padding: 2px 7px;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+
+.upload-cancel:hover,
+.upload-retry:hover {
+  background: var(--accent-soft);
 }
 
 .lightbox {

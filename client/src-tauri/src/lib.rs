@@ -3,7 +3,8 @@ mod store;
 
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager, State};
 
 pub struct AppState {
@@ -15,8 +16,18 @@ pub struct AppState {
     item_keys: Mutex<std::collections::HashMap<String, [u8; 32]>>,
     /// 会话令牌只保存在 Rust 进程内存中，不落 WebView localStorage
     tokens: Mutex<Option<SessionTokens>>,
+    /// 进行中的附件上传取消标记（按 blobId）
+    uploads: Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>,
     /// 关闭窗口时隐藏到托盘而不是退出（桌面端）
     close_to_tray: Mutex<bool>,
+}
+
+#[derive(serde::Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct UploadProgress {
+    blob_id: String,
+    stage: String,
+    progress: f64,
 }
 
 #[derive(Clone)]
@@ -1031,6 +1042,7 @@ pub fn run() {
                 events: Mutex::new(None),
                 item_keys: Mutex::new(std::collections::HashMap::new()),
                 tokens: Mutex::new(None),
+                uploads: Mutex::new(std::collections::HashMap::new()),
                 close_to_tray: Mutex::new(true),
             };
 
@@ -1149,6 +1161,7 @@ pub fn run() {
             seal_private_blob,
             open_private_blob,
             upload_attachment_file,
+            cancel_attachment_upload,
             read_file,
             save_file,
             http_binary,
@@ -1313,7 +1326,17 @@ fn open_private_blob(blob_id: String, data: String, state: State<'_, AppState>) 
     Ok(crypto::b64_encode(&plain))
 }
 
-/// 从本地路径加密并上传附件：加密和上传都在 Rust 侧完成，避免大文件在 WebView 中多次 Base64 拷贝。
+#[tauri::command]
+fn cancel_attachment_upload(blob_id: String, state: State<'_, AppState>) -> Result<(), String> {
+    let guard = state.uploads.lock().map_err(|_| "上传状态锁损坏".to_string())?;
+    if let Some(flag) = guard.get(&blob_id) {
+        flag.store(true, Ordering::Relaxed);
+    }
+    Ok(())
+}
+
+/// 从本地路径加密并上传附件：加密与流式上传都在 Rust 侧完成，
+/// 通过 `attachment-upload` 事件报告进度，并支持取消。
 #[tauri::command]
 async fn upload_attachment_file(
     path: String,
@@ -1321,6 +1344,7 @@ async fn upload_attachment_file(
     blob_id: String,
     scope: String,
     omk: Option<String>,
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<u64, String> {
     let meta = std::fs::metadata(&path).map_err(|e| format!("读取文件信息失败: {e}"))?;
@@ -1333,6 +1357,14 @@ async fn upload_attachment_file(
     if !org_id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
         return Err("非法组织 ID".into());
     }
+    let total_plain = meta.len();
+    let emit = |stage: &str, progress: f64| {
+        let _ = app.emit(
+            "attachment-upload",
+            UploadProgress { blob_id: blob_id.clone(), stage: stage.to_string(), progress },
+        );
+    };
+    emit("读取文件中", 0.02);
     let bytes = std::fs::read(&path).map_err(|e| format!("读取文件失败: {e}"))?;
     let key = if scope == "private" {
         let keys = state.keys()?;
@@ -1340,31 +1372,89 @@ async fn upload_attachment_file(
     } else {
         omk.ok_or_else(|| "缺少组织密钥".to_string())?
     };
+    emit("加密中", 0.1);
     let sealed = crypto::seal_blob(&key, &blob_id, &bytes)?;
+    drop(bytes);
 
     let (server, token) = {
         let guard = state.tokens.lock().map_err(|_| "令牌锁损坏".to_string())?;
         let t = guard.as_ref().ok_or_else(|| "未登录".to_string())?;
         (t.server.clone(), t.access.clone())
     };
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(300))
-        .build()
-        .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))?;
-    let res = client
-        .post(format!("{server}/v1/orgs/{org_id}/blobs"))
-        .header("Authorization", format!("Bearer {token}"))
-        .header("Content-Type", "application/octet-stream")
-        .header("X-Blob-Id", &blob_id)
-        .body(sealed)
-        .send()
-        .await
-        .map_err(|e| format!("附件上传失败: {e}"))?;
-    if !res.status().is_success() {
-        let status = res.status().as_u16();
-        return Err(format!("附件上传失败（{status}）"));
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut guard = state.uploads.lock().map_err(|_| "上传状态锁损坏".to_string())?;
+        guard.insert(blob_id.clone(), cancel.clone());
     }
-    Ok(meta.len())
+
+    let total_cipher = sealed.len() as u64;
+    let stream_app = app.clone();
+    let stream_blob = blob_id.clone();
+    let stream_cancel = cancel.clone();
+    let stream = futures_util::stream::unfold((sealed, 0usize), move |(buf, pos)| {
+        let app = stream_app.clone();
+        let blob = stream_blob.clone();
+        let cancel = stream_cancel.clone();
+        async move {
+            if pos >= buf.len() {
+                return None;
+            }
+            if cancel.load(Ordering::Relaxed) {
+                let end = buf.len();
+                return Some((
+                    Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled")),
+                    (buf, end),
+                ));
+            }
+            let end = (pos + 256 * 1024).min(buf.len());
+            let chunk = buf[pos..end].to_vec();
+            let progress = 0.15 + 0.85 * (end as f64 / total_cipher.max(1) as f64);
+            let _ = app.emit(
+                "attachment-upload",
+                UploadProgress { blob_id: blob, stage: "上传中".to_string(), progress },
+            );
+            Some((Ok::<Vec<u8>, std::io::Error>(chunk), (buf, end)))
+        }
+    });
+
+    let result: Result<u64, String> = async {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(600))
+            .build()
+            .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))?;
+        let send = client
+            .post(format!("{server}/v1/orgs/{org_id}/blobs"))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/octet-stream")
+            .header("X-Blob-Id", &blob_id)
+            .body(reqwest::Body::wrap_stream(stream))
+            .send()
+            .await;
+        let res = match send {
+            Ok(res) => res,
+            Err(e) => {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("已取消上传".into());
+                }
+                return Err(format!("附件上传失败: {e}"));
+            }
+        };
+        if cancel.load(Ordering::Relaxed) {
+            return Err("已取消上传".into());
+        }
+        if !res.status().is_success() {
+            let status = res.status().as_u16();
+            return Err(format!("附件上传失败（{status}）"));
+        }
+        emit("完成", 1.0);
+        Ok(total_plain)
+    }
+    .await;
+
+    if let Ok(mut guard) = state.uploads.lock() {
+        guard.remove(&blob_id);
+    }
+    result
 }
 
 #[tauri::command]
@@ -1617,6 +1707,7 @@ mod account_profile_tests {
             events: Mutex::new(None),
             item_keys: Mutex::new(std::collections::HashMap::new()),
             tokens: Mutex::new(None),
+            uploads: Mutex::new(std::collections::HashMap::new()),
             close_to_tray: Mutex::new(true),
         };
         (state, dir)
