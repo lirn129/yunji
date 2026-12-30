@@ -49,10 +49,13 @@ public sealed class TestIdentity
         var http = factory.Anonymous();
         http.DefaultRequestHeaders.Authorization = null;
 
+        var encPublicKey = Convert.ToBase64String(Keys.EncPublicKey);
+        var encMessage = System.Text.Encoding.UTF8.GetBytes($"yunji-enc-key-v1\n{AccountId}\n{encPublicKey}");
         var challengeResponse = await http.PostAsJsonAsync("/v1/auth/challenge", new
         {
             accountId = AccountId,
-            encPublicKey = Convert.ToBase64String(Keys.EncPublicKey),
+            encPublicKey,
+            encKeySignature = Convert.ToBase64String(CryptoTests.Sign(Keys.SignSeed, encMessage)),
         });
         challengeResponse.EnsureSuccessStatusCode();
         using var challenge = JsonDocument.Parse(await challengeResponse.Content.ReadAsStringAsync());

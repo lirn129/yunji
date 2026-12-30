@@ -39,6 +39,48 @@ public class AuthFlowTests(ApiFactory factory) : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task Challenge_EncKeyUpdateRequiresValidSignature()
+    {
+        var identity = new TestIdentity();
+        await identity.LoginAsync(factory);
+        var attacker = new TestIdentity();
+        var http = factory.Anonymous();
+        var attackerPk = Convert.ToBase64String(attacker.Keys.EncPublicKey);
+
+        // 未签名覆盖：拒绝
+        var unsigned = await http.PostAsJsonAsync("/v1/auth/challenge", new
+        {
+            accountId = identity.AccountId,
+            encPublicKey = attackerPk,
+        });
+        Assert.Equal(HttpStatusCode.Forbidden, unsigned.StatusCode);
+
+        // 用攻击者自己的私钥签名：拒绝
+        var wrongMessage = Convert.ToBase64String(CryptoTests.Sign(
+            attacker.Keys.SignSeed,
+            System.Text.Encoding.UTF8.GetBytes($"yunji-enc-key-v1\n{identity.AccountId}\n{attackerPk}")));
+        var forged = await http.PostAsJsonAsync("/v1/auth/challenge", new
+        {
+            accountId = identity.AccountId,
+            encPublicKey = attackerPk,
+            encKeySignature = wrongMessage,
+        });
+        Assert.Equal(HttpStatusCode.Forbidden, forged.StatusCode);
+
+        // 身份私钥签名：允许更新
+        var validMessage = Convert.ToBase64String(CryptoTests.Sign(
+            identity.Keys.SignSeed,
+            System.Text.Encoding.UTF8.GetBytes($"yunji-enc-key-v1\n{identity.AccountId}\n{attackerPk}")));
+        var valid = await http.PostAsJsonAsync("/v1/auth/challenge", new
+        {
+            accountId = identity.AccountId,
+            encPublicKey = attackerPk,
+            encKeySignature = validMessage,
+        });
+        Assert.Equal(HttpStatusCode.Created, valid.StatusCode);
+    }
+
+    [Fact]
     public async Task Verify_RejectsReplayedChallenge()
     {
         var identity = new TestIdentity();

@@ -360,6 +360,20 @@ fn sign_auth(challenge_id: String, nonce: String, state: State<'_, AppState>) ->
     Ok(crypto::sign_auth(&state.keys()?, &challenge_id, &nonce))
 }
 
+/// 为更新账号 X25519 公钥签名（服务端防止他人篡改成员加密公钥）。
+#[tauri::command]
+fn sign_enc_key(enc_public_key: String, state: State<'_, AppState>) -> Result<String, String> {
+    use ed25519_dalek::Signer;
+    let keys = state.keys()?;
+    let message = format!(
+        "yunji-enc-key-v1\n{}\n{}",
+        keys.account_id(),
+        enc_public_key.trim()
+    );
+    let signing = ed25519_dalek::SigningKey::from_bytes(&keys.sign_seed);
+    Ok(crypto::b64_encode(&signing.sign(message.as_bytes()).to_bytes()))
+}
+
 // ------------------------------------------------------------- storage
 
 /// 本地字段加密：payload 落盘前用身份派生的 vault key 密封。
@@ -1109,6 +1123,7 @@ pub fn run() {
             account_forget,
             local_wipe,
             sign_message,
+            sign_enc_key,
             identity_import,
             identity_current,
             identity_logout,

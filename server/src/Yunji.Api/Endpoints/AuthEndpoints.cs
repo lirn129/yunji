@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text;
 using Yunji.Api.Infrastructure;
 using Yunji.Api.Security;
 using Yunji.Core.Crypto;
@@ -13,7 +14,7 @@ public static class AuthEndpoints
     private static readonly TimeSpan ChallengeTtl = TimeSpan.FromMinutes(5);
 
     public record VerifyRequest(string? ChallengeId, string? Signature, string? DeviceId, string? DeviceName, string? Platform, string? PublicKey);
-    public record ChallengeRequest(string? AccountId, string? EncPublicKey);
+    public record ChallengeRequest(string? AccountId, string? EncPublicKey, string? EncKeySignature);
     public record RefreshRequest(string? RefreshToken);
     public record RenameRequest(string? DisplayName);
 
@@ -273,14 +274,14 @@ public static class AuthEndpoints
         }
 
         var now = DateTime.UtcNow;
-        var account = await db.Accounts.FirstOrDefaultAsync(a => a.Id == req.AccountId, ct);
+        var account = await db.Accounts.FirstOrDefaultAsync(a => a.Id == req.AccountId.Trim(), ct);
         if (account?.DisabledAt is not null)
             return ApiError.Forbidden("该身份已轮换或停用，请使用新的身份串");
         if (account is null)
         {
             account = new Account
             {
-                Id = req.AccountId,
+                Id = req.AccountId.Trim(),
                 SignPk = pubKey,
                 EncPk = encPk,
                 CreatedAt = now,
@@ -291,7 +292,20 @@ public static class AuthEndpoints
         else
         {
             account.LastSeenAt = now;
-            if (encPk is not null) account.EncPk = encPk;
+            // 更换加密公钥必须由身份私钥签名，防止他人通过公开的 accountId 覆盖成员的 X25519 公钥
+            if (encPk is not null && (account.EncPk is null || !CryptographicOperations.FixedTimeEquals(account.EncPk, encPk)))
+            {
+                if (string.IsNullOrWhiteSpace(req.EncKeySignature))
+                    return ApiError.Forbidden("更新加密公钥需要签名证明");
+                byte[] signature;
+                try { signature = Convert.FromBase64String(req.EncKeySignature); }
+                catch (FormatException) { return ApiError.BadRequest("encKeySignature 必须是 Base64"); }
+                var canonicalPk = Convert.ToBase64String(encPk);
+                var message = Encoding.UTF8.GetBytes($"yunji-enc-key-v1\n{account.Id}\n{canonicalPk}");
+                if (!Signatures.Verify(account.SignPk, message, signature))
+                    return ApiError.Forbidden("加密公钥签名校验失败");
+                account.EncPk = encPk;
+            }
         }
 
         var challenge = new AuthChallenge

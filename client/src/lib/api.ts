@@ -153,9 +153,17 @@ export async function login(
   deviceName: string,
   encPublicKey?: string,
 ): Promise<SessionResult> {
+  let encKeySignature: string | undefined
+  if (encPublicKey) {
+    try {
+      encKeySignature = await invoke<string>('sign_enc_key', { encPublicKey })
+    } catch {
+      // 新身份也可能在签名命令不可用时继续首次登录
+    }
+  }
   const challenge = await request<{ challengeId: string; nonce: string }>('/v1/auth/challenge', {
     method: 'POST',
-    body: { accountId, encPublicKey },
+    body: { accountId, encPublicKey, encKeySignature },
     auth: false,
   })
   const signature = await sign(challenge.data.challengeId, challenge.data.nonce)
