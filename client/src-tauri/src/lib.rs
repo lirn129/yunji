@@ -1175,6 +1175,10 @@ pub fn run() {
             open_blob,
             seal_private_blob,
             open_private_blob,
+            open_chunked_blob,
+            open_private_chunked_blob,
+            seal_chunked_blob,
+            seal_private_chunked_blob,
             upload_attachment_file,
             cancel_attachment_upload,
             read_file,
@@ -1342,6 +1346,36 @@ fn open_private_blob(blob_id: String, data: String, state: State<'_, AppState>) 
 }
 
 #[tauri::command]
+fn open_chunked_blob(omk: String, blob_id: String, data: String) -> Result<String, String> {
+    let raw = crypto::b64_decode(&data)?;
+    let plain = crypto::open_blob_chunked(&omk, &blob_id, &raw)?;
+    Ok(crypto::b64_encode(&plain))
+}
+
+#[tauri::command]
+fn open_private_chunked_blob(blob_id: String, data: String, state: State<'_, AppState>) -> Result<String, String> {
+    let keys = state.keys()?;
+    let key = crypto::b64_encode(&keys.personal_key);
+    let raw = crypto::b64_decode(&data)?;
+    let plain = crypto::open_blob_chunked(&key, &blob_id, &raw)?;
+    Ok(crypto::b64_encode(&plain))
+}
+
+#[tauri::command]
+fn seal_chunked_blob(omk: String, blob_id: String, data: String) -> Result<String, String> {
+    let raw = crypto::b64_decode(&data)?;
+    Ok(crypto::b64_encode(&crypto::seal_blob_chunked(&omk, &blob_id, &raw)?))
+}
+
+#[tauri::command]
+fn seal_private_chunked_blob(blob_id: String, data: String, state: State<'_, AppState>) -> Result<String, String> {
+    let keys = state.keys()?;
+    let key = crypto::b64_encode(&keys.personal_key);
+    let raw = crypto::b64_decode(&data)?;
+    Ok(crypto::b64_encode(&crypto::seal_blob_chunked(&key, &blob_id, &raw)?))
+}
+
+#[tauri::command]
 fn cancel_attachment_upload(blob_id: String, state: State<'_, AppState>) -> Result<(), String> {
     let guard = state.uploads.lock().map_err(|_| "上传状态锁损坏".to_string())?;
     if let Some(flag) = guard.get(&blob_id) {
@@ -1388,7 +1422,7 @@ async fn upload_attachment_file(
         omk.ok_or_else(|| "缺少组织密钥".to_string())?
     };
     emit("加密中", 0.1);
-    let sealed = crypto::seal_blob(&key, &blob_id, &bytes)?;
+    let sealed = crypto::seal_blob_chunked(&key, &blob_id, &bytes)?;
     drop(bytes);
 
     let (server, token) = {

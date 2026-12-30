@@ -344,6 +344,7 @@ async function runAttachmentUpload(path: string, name: string, insertInline: boo
       size,
       mime,
       kind: kindOfAttachment({ name, mime }),
+      format: 'chunked',
     }
     draft.attachments = [...(draft.attachments ?? []), attachment]
     if (insertInline) insertAttachmentIntoBody(attachment)
@@ -415,7 +416,7 @@ async function saveAttachmentToDisk(attachment: Attachment): Promise<void> {
   const org = session.currentOrg
   if (!org) return
   const sealed = await downloadBlob(org.org_id, attachment.id)
-  const plain = await openAttachment(org, scope.value, attachment.id, sealed)
+  const plain = await openAttachment(org, scope.value, attachment.id, sealed, attachment.format)
   const target = await save({ defaultPath: attachment.name })
   if (!target) return
   await invoke('save_file', { path: target, data: plain })

@@ -345,6 +345,60 @@ pub fn open_blob(omk_b64: &str, blob_id: &str, sealed: &[u8]) -> Result<Vec<u8>,
     aes_decrypt(&key, sealed, blob_id.as_bytes())
 }
 
+pub const BLOB_CHUNK_MAGIC: &[u8; 4] = b"YJC1";
+pub const BLOB_CHUNK_SIZE: usize = 4 * 1024 * 1024;
+const BLOB_CHUNK_TAG_LEN: usize = 12 + 16;
+
+fn blob_chunk_aad(blob_id: &str, index: u32) -> Vec<u8> {
+    format!("{blob_id}#chunk#{index}").into_bytes()
+}
+
+/// 分块附件加密：4 MiB 明文一块，每块独立 AES-256-GCM（随机 nonce + tag），
+/// AAD 绑定 blob_id 与块序号。密文头部含 4 字节魔数，便于后续流式下载解密。
+pub fn seal_blob_chunked(omk_b64: &str, blob_id: &str, data: &[u8]) -> Result<Vec<u8>, String> {
+    let omk = b64_decode(omk_b64)?;
+    let key = subkey(&omk, "blob")?;
+    let mut out = Vec::with_capacity(4 + data.len() + 32 * 2);
+    out.extend_from_slice(BLOB_CHUNK_MAGIC);
+    if data.is_empty() {
+        out.extend_from_slice(&aes_encrypt(&key, &[], &blob_chunk_aad(blob_id, 0))?);
+        return Ok(out);
+    }
+    for (index, chunk) in data.chunks(BLOB_CHUNK_SIZE).enumerate() {
+        let sealed = aes_encrypt(&key, chunk, &blob_chunk_aad(blob_id, index as u32))?;
+        out.extend_from_slice(&sealed);
+    }
+    Ok(out)
+}
+
+pub fn open_blob_chunked(omk_b64: &str, blob_id: &str, sealed: &[u8]) -> Result<Vec<u8>, String> {
+    if sealed.len() < 4 || &sealed[..4] != BLOB_CHUNK_MAGIC {
+        return Err("不是分块加密格式".into());
+    }
+    let omk = b64_decode(omk_b64)?;
+    let key = subkey(&omk, "blob")?;
+    let body = &sealed[4..];
+    let mut out = Vec::with_capacity(body.len());
+    let mut offset = 0usize;
+    let mut index = 0u32;
+    while offset < body.len() {
+        let remaining = body.len() - offset;
+        let take = if remaining > BLOB_CHUNK_SIZE + BLOB_CHUNK_TAG_LEN {
+            BLOB_CHUNK_SIZE + BLOB_CHUNK_TAG_LEN
+        } else {
+            remaining
+        };
+        if take < BLOB_CHUNK_TAG_LEN {
+            return Err("分块密文长度损坏".into());
+        }
+        let plain = aes_decrypt(&key, &body[offset..offset + take], &blob_chunk_aad(blob_id, index))?;
+        out.extend_from_slice(&plain);
+        offset += take;
+        index += 1;
+    }
+    Ok(out)
+}
+
 /// 本地库字段加密（vault key 派生自体身份串）。
 pub fn seal_local(vault_key: &[u8], plaintext: &[u8]) -> Result<String, String> {
     Ok(b64_encode(&aes_encrypt(vault_key, plaintext, b"yunji-local")?))
@@ -454,6 +508,29 @@ mod tests {
         chars[last] = if chars[last] == 'a' { 'b' } else { 'a' };
         let tampered: String = chars.into_iter().collect();
         assert!(decode_identity(&tampered).is_err());
+    }
+
+    #[test]
+    fn chunked_blob_roundtrip_multichunk_and_tamper() {
+        let root = random_key_b64();
+        let blob_id = uuid::Uuid::new_v4().to_string();
+        let mut data = vec![0u8; BLOB_CHUNK_SIZE + 123];
+        for (i, b) in data.iter_mut().enumerate() {
+            *b = (i % 251) as u8;
+        }
+        let sealed = seal_blob_chunked(&root, &blob_id, &data).unwrap();
+        assert_eq!(&sealed[..4], BLOB_CHUNK_MAGIC);
+        assert_eq!(open_blob_chunked(&root, &blob_id, &sealed).unwrap(), data);
+
+        let empty = seal_blob_chunked(&root, &blob_id, &[]).unwrap();
+        assert_eq!(open_blob_chunked(&root, &blob_id, &empty).unwrap(), Vec::<u8>::new());
+
+        let mut tampered = sealed.clone();
+        tampered[10] ^= 0xff;
+        assert!(open_blob_chunked(&root, &blob_id, &tampered).is_err());
+        let other_id = uuid::Uuid::new_v4().to_string();
+        assert!(open_blob_chunked(&root, &other_id, &sealed).is_err());
+        assert!(open_blob_chunked(&root, &blob_id, b"legacy-ciphertext").is_err());
     }
 
     #[test]

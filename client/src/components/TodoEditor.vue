@@ -339,7 +339,7 @@ async function runTodoUpload(path: string, name: string, blobId: string) {
       omk: scope.value === 'org' ? org.omk : null,
     })
     if (size > MAX_ATTACHMENT_BYTES) throw new Error('文件超过 100 MiB 限制')
-    const attachment: Attachment = { id: blobId, name, size, mime, kind: kindOfAttachment({ name, mime }) }
+    const attachment: Attachment = { id: blobId, name, size, mime, kind: kindOfAttachment({ name, mime }), format: 'chunked' }
     draft.attachments = [...(draft.attachments ?? []), attachment]
     scheduleSave()
     if (attachment.kind === 'image') void loadTodoThumb(attachment)
@@ -381,7 +381,7 @@ async function downloadTodoAttachment(attachment: Attachment) {
   attachmentError.value = ''
   try {
     const sealed = await downloadBlob(org.org_id, attachment.id)
-    const plain = await openAttachment(org, scope.value, attachment.id, sealed)
+    const plain = await openAttachment(org, scope.value, attachment.id, sealed, attachment.format)
     const target = await save({ defaultPath: attachment.name })
     if (!target) return
     await invoke('save_file', { path: target, data: plain })

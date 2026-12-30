@@ -25,33 +25,31 @@ export async function openAttachment(
   scope: ItemScope,
   blobId: string,
   data: string,
+  format?: 'chunked' | null,
 ): Promise<string> {
+  const attempts: Array<() => Promise<string>> = []
+  const chain = omkChain(org)
+  if (format === 'chunked') {
+    if (scope === 'private') attempts.push(() => invoke<string>('open_private_chunked_blob', { blobId, data }))
+    for (const omk of chain) attempts.push(() => invoke<string>('open_chunked_blob', { omk, blobId, data }))
+    if (scope !== 'private') attempts.push(() => invoke<string>('open_private_chunked_blob', { blobId, data }))
+  }
+  if (scope === 'private') attempts.push(() => invoke<string>('open_private_blob', { blobId, data }))
+  for (const omk of chain) attempts.push(() => invoke<string>('open_blob', { omk, blobId, data }))
+  if (scope !== 'private') attempts.push(() => invoke<string>('open_private_blob', { blobId, data }))
+  if (format !== 'chunked') {
+    if (scope === 'private') attempts.push(() => invoke<string>('open_private_chunked_blob', { blobId, data }))
+    for (const omk of chain) attempts.push(() => invoke<string>('open_chunked_blob', { omk, blobId, data }))
+    if (scope !== 'private') attempts.push(() => invoke<string>('open_private_chunked_blob', { blobId, data }))
+  }
+
   let lastError: unknown = null
-
-  if (scope === 'private') {
+  for (const attempt of attempts) {
     try {
-      return await invoke<string>('open_private_blob', { blobId, data })
+      return await attempt()
     } catch (error) {
       lastError = error
     }
   }
-
-  for (const omk of omkChain(org)) {
-    try {
-      return await invoke<string>('open_blob', { omk, blobId, data })
-    } catch (error) {
-      lastError = error
-    }
-  }
-
-  // 条目范围从私有切回组织、但附件仍用 personal 密钥加密时的兼容回退
-  if (scope !== 'private') {
-    try {
-      return await invoke<string>('open_private_blob', { blobId, data })
-    } catch (error) {
-      lastError = error
-    }
-  }
-
   throw lastError ?? new Error('附件解密失败')
 }

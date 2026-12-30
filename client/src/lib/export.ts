@@ -111,7 +111,7 @@ export async function exportPlaintext(org: OrgRow): Promise<ExportResult | null>
     const attachmentPaths = new Map<string, string>()
     for (const attachment of payload.attachments ?? []) {
       const sealed = await downloadBlob(org.org_id, attachment.id)
-      const plain = await openAttachment(org, item.scope ?? 'org', attachment.id, sealed)
+      const plain = await openAttachment(org, item.scope ?? 'org', attachment.id, sealed, attachment.format)
       const relative = uniquePath(`attachments/${safeFileName(attachment.name, attachment.id)}`)
       attachmentPaths.set(attachment.id, relative)
       files.push({ path: relative, data: plain })
@@ -207,7 +207,7 @@ async function collectArchive(org: OrgRow): Promise<CollectedArchive> {
       if (seen.has(attachment.id)) continue
       seen.add(attachment.id)
       const sealed = await downloadBlob(org.org_id, attachment.id)
-      const plain = await openAttachment(org, item.scope ?? 'org', attachment.id, sealed)
+      const plain = await openAttachment(org, item.scope ?? 'org', attachment.id, sealed, attachment.format)
       attachments.push({
         ...attachment,
         mime: attachment.mime ?? mimeFromName(attachment.name),

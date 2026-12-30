@@ -32,7 +32,7 @@ function trimCache() {
 
 async function loadFull(org: OrgRow, scope: ItemScope, attachment: Attachment): Promise<string> {
   const sealed = await downloadBlob(org.org_id, attachment.id)
-  const plain = await openAttachment(org, scope, attachment.id, sealed)
+  const plain = await openAttachment(org, scope, attachment.id, sealed, attachment.format)
   return b64ToBlobUrl(plain, attachment.mime || mimeFromName(attachment.name))
 }
 

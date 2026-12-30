@@ -110,7 +110,7 @@ async function resealAttachments(
     let plain: string
     try {
       // 组织范围内条目：兼容历史上误用 personal 密钥的附件
-      plain = await openAttachment(org, 'org', attachment.id, sealed)
+      plain = await openAttachment(org, 'org', attachment.id, sealed, attachment.format)
     } catch {
       throw new Error(`附件「${attachment.name}」无法解密`)
     }
@@ -119,6 +119,7 @@ async function resealAttachments(
     const resealed = await invoke<string>('seal_blob', { omk: newOmk, blobId: newId, data: plain })
     await uploadBlob(org.org_id, newId, resealed)
     attachment.id = newId
+    delete attachment.format
     count += 1
   }
   return count

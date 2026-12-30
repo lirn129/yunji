@@ -58,6 +58,8 @@ export interface Attachment {
   name: string
   size: number
   mime?: string
+  /** 附件密文格式；缺省为旧版整段 AES-GCM，chunked 为 4MiB 分块加密 */
+  format?: 'chunked'
   /** 可选缓存字段；缺省时按 mime/扩展名推导 */
   kind?: AttachmentKind
   width?: number
