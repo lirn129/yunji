@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { open, save } from '@tauri-apps/plugin-dialog'
 import { api, downloadBlob, serverUrl, uploadBlob } from './api'
 import { openAttachment } from './blobCrypto'
+import { rewriteAttachmentRefs } from './attachments'
 import { b64ToText, mimeFromName, safeFileName, utf8ToB64 } from './files'
 import type { Attachment, ItemRow, NotePayload, OrgRow, TodoPayload } from './types'
 
@@ -101,15 +102,25 @@ export async function exportPlaintext(org: OrgRow): Promise<ExportResult | null>
     const payload = JSON.parse(item.payload) as NotePayload & TodoPayload
     const title = safeFileName(payload.title || (item.item_type === 'note' ? '未命名笔记' : '未命名待办'))
     const folder = item.item_type === 'note' ? 'notes' : 'todos'
+
+    // 正文里的 yunji://file/<id> 引用导出为相对路径，Markdown 可直接打开附件
+    const attachmentPaths = new Map<string, string>()
+    if (item.item_type === 'note') {
+      for (const attachment of (payload as NotePayload).attachments ?? []) {
+        const sealed = await downloadBlob(org.org_id, attachment.id)
+        const plain = await openAttachment(org, item.scope ?? 'org', attachment.id, sealed)
+        const relative = uniquePath(`attachments/${safeFileName(attachment.name, attachment.id)}`)
+        attachmentPaths.set(attachment.id, relative)
+        files.push({ path: relative, data: plain })
+      }
+    }
+
+    if (item.item_type === 'note' && 'body' in payload && typeof payload.body === 'string') {
+      payload.body = rewriteAttachmentRefs(payload.body, attachmentPaths)
+    }
     const markdown =
       item.item_type === 'note' ? noteMarkdown(payload as NotePayload, item) : todoMarkdown(payload as TodoPayload, item)
     files.push({ path: uniquePath(`${folder}/${title}.md`), data: utf8ToB64(markdown) })
-
-    for (const attachment of (payload as NotePayload).attachments ?? []) {
-      const sealed = await downloadBlob(org.org_id, attachment.id)
-      const plain = await openAttachment(org, item.scope ?? 'org', attachment.id, sealed)
-      files.push({ path: uniquePath(`attachments/${safeFileName(attachment.name, attachment.id)}`), data: plain })
-    }
   }
 
   files.push({

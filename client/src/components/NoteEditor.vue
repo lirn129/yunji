@@ -5,13 +5,21 @@ import { open, save } from '@tauri-apps/plugin-dialog'
 import type { Attachment, ItemRow, ItemScope, NotePayload } from '../lib/types'
 import { api, downloadBlob, errorMessage, uploadBlob } from '../lib/api'
 import { openAttachment, sealAttachment } from '../lib/blobCrypto'
-import { b64ToBlobUrl, formatSize, isImageMime, mimeFromName } from '../lib/files'
+import { b64ToBlobUrl, bytesToB64, formatSize, mimeFromName } from '../lib/files'
+import {
+  attachmentRef,
+  kindOfAttachment,
+  MAX_ATTACHMENT_BYTES,
+  referencedAttachmentIds,
+  removeAttachmentRefs,
+} from '../lib/attachments'
 import { useSession } from '../stores/session'
 import { formatMetaTime, loadItemMeta } from '../lib/meta'
 import { useEditLock } from '../lib/editLock'
 import ItemPermissions from './ItemPermissions.vue'
 import ItemHistory from './ItemHistory.vue'
 import CommentPanel from './CommentPanel.vue'
+import FilePreviewDialog from './FilePreviewDialog.vue'
 import ActionSheet from './ActionSheet.vue'
 import { EyeOff, GitMerge, Globe, History, KeyRound, Lock, MessageSquare, MoreHorizontal, Pin, ShieldCheck, Trash2, Unlock } from 'lucide-vue-next'
 import PasswordMenu from './PasswordMenu.vue'
@@ -54,11 +62,21 @@ const attachmentError = ref('')
 const tagInput = ref('')
 const thumbs = reactive<Record<string, string>>({})
 const zoom = ref<{ attachment: Attachment; url: string } | null>(null)
+const previewAttachment = ref<Attachment | null>(null)
 const showAcl = ref(false)
 const metaLine = ref('')
 const showHistory = ref(false)
 const showSheet = ref(false)
 const titleRef = ref<HTMLTextAreaElement | null>(null)
+const markdownRef = ref<{
+  insertAttachment: (id: string, label: string) => void
+  removeAttachment: (id: string) => void
+} | null>(null)
+function lookupAttachment(id: string): Attachment | undefined {
+  return (draft.attachments ?? []).find((item) => item.id === id)
+}
+const mediaUrls = new Map<string, Promise<string>>()
+const insertedIds = computed(() => referencedAttachmentIds(draft.body))
 
 /** 标题用 textarea 自动增高，手机上长标题可以换行而不是被截断。 */
 function resizeTitle() {
@@ -111,10 +129,10 @@ const showConflict = ref(false)
 let timer: number | undefined
 
 const imageAttachments = computed(() =>
-  (draft.attachments ?? []).filter((a) => isImageMime(a.mime ?? mimeFromName(a.name))),
+  (draft.attachments ?? []).filter((a) => (a.kind ?? kindOfAttachment(a)) === 'image'),
 )
 const fileAttachments = computed(() =>
-  (draft.attachments ?? []).filter((a) => !isImageMime(a.mime ?? mimeFromName(a.name))),
+  (draft.attachments ?? []).filter((a) => (a.kind ?? kindOfAttachment(a)) !== 'image'),
 )
 
 function scheduleSave() {
@@ -225,16 +243,40 @@ function removeTag(tag: string) {
   scheduleSave()
 }
 
-async function loadThumb(attachment: Attachment) {
-  if (thumbs[attachment.id]) return
+/** 附件明文只解密到内存 Blob URL，并在同一笔记内复用缓存。 */
+async function resolveAttachment(attachment: Attachment): Promise<string> {
+  const cached = mediaUrls.get(attachment.id)
+  if (cached) return cached
   const org = session.currentOrg
-  if (!org) return
-  const mime = attachment.mime ?? mimeFromName(attachment.name)
-  if (!isImageMime(mime)) return
-  try {
+  if (!org) throw new Error('尚未选择组织')
+  const pending = (async () => {
     const sealed = await downloadBlob(org.org_id, attachment.id)
     const plain = await openAttachment(org, scope.value, attachment.id, sealed)
-    thumbs[attachment.id] = b64ToBlobUrl(plain, mime)
+    return b64ToBlobUrl(plain, attachment.mime || mimeFromName(attachment.name))
+  })()
+  mediaUrls.set(attachment.id, pending)
+  try {
+    return await pending
+  } catch (error) {
+    mediaUrls.delete(attachment.id)
+    throw error
+  }
+}
+
+function releaseAttachmentUrl(id: string) {
+  const pending = mediaUrls.get(id)
+  if (pending) {
+    mediaUrls.delete(id)
+    void pending.then((url) => URL.revokeObjectURL(url)).catch(() => undefined)
+  }
+  delete thumbs[id]
+}
+
+async function loadThumb(attachment: Attachment) {
+  if (thumbs[attachment.id]) return
+  if ((attachment.kind ?? kindOfAttachment(attachment)) !== 'image') return
+  try {
+    thumbs[attachment.id] = await resolveAttachment(attachment)
   } catch {
     // 解密失败或网络异常时显示占位
   }
@@ -244,38 +286,102 @@ function loadAllThumbs() {
   for (const attachment of draft.attachments ?? []) void loadThumb(attachment)
 }
 
-function openZoom(attachment: Attachment) {
-  const url = thumbs[attachment.id]
-  if (url) zoom.value = { attachment, url }
+async function openAttachmentPreview(attachment: Attachment) {
+  attachmentError.value = ''
+  if ((attachment.kind ?? kindOfAttachment(attachment)) === 'image') {
+    try {
+      const url = thumbs[attachment.id] ?? (await resolveAttachment(attachment))
+      thumbs[attachment.id] = url
+      zoom.value = { attachment, url }
+    } catch (error) {
+      attachmentError.value = errorMessage(error)
+    }
+    return
+  }
+  previewAttachment.value = attachment
 }
 
-async function addAttachment() {
+function openZoom(attachment: Attachment) {
+  void openAttachmentPreview(attachment)
+}
+
+function insertAttachmentIntoBody(attachment: Attachment) {
+  if (readOnly.value) return requestUnlock()
+  attachmentError.value = ''
+  if (!markdownRef.value) {
+    attachmentError.value = '编辑器尚未就绪，请稍后再试'
+    return
+  }
+  markdownRef.value.insertAttachment(attachment.id, attachment.name)
+}
+
+/** 文件选择上传：加密与上传在 Rust 侧完成，正文可以立即插入引用。 */
+async function addAttachment(insertInline = false) {
   if (readOnly.value) return requestUnlock()
   const org = session.currentOrg
   if (!org) return
   attachmentError.value = ''
-  const picked = await open({ multiple: false, title: '选择要加密上传的附件' })
+  const picked = await open({ multiple: false, title: '选择要加密上传的文件' })
   const path = Array.isArray(picked) ? picked[0] : picked
   if (!path) return
 
   attaching.value = true
   try {
-    const file = await invoke<{ name: string; size: number; data: string }>('read_file', { path })
     const id = crypto.randomUUID()
-    const sealed = await sealAttachment(org, scope.value, id, file.data)
-    await uploadBlob(org.org_id, id, sealed)
-
-    draft.attachments = [
-      ...(draft.attachments ?? []),
-      { id, name: file.name, size: file.size, mime: mimeFromName(file.name) },
-    ]
+    const name = path.split(/[\\/]/).pop() || '附件'
+    const mime = mimeFromName(name)
+    const size = await invoke<number>('upload_attachment_file', {
+      path,
+      orgId: org.org_id,
+      blobId: id,
+      scope: scope.value,
+      omk: scope.value === 'org' ? org.omk : null,
+    })
+    if (size > MAX_ATTACHMENT_BYTES) throw new Error('文件超过 100 MiB 限制')
+    const attachment: Attachment = {
+      id,
+      name,
+      size,
+      mime,
+      kind: kindOfAttachment({ name, mime }),
+    }
+    draft.attachments = [...(draft.attachments ?? []), attachment]
+    if (insertInline) insertAttachmentIntoBody(attachment)
     scheduleSave()
-    await loadThumb(draft.attachments[draft.attachments.length - 1])
+    if (attachment.kind === 'image') void loadThumb(attachment)
   } catch (error) {
     attachmentError.value = errorMessage(error)
   } finally {
     attaching.value = false
   }
+}
+
+/** 编辑器内粘贴/拖拽图片上传，返回可写入 Markdown 的 yunji:// 引用。 */
+async function uploadImageFile(file: File): Promise<string> {
+  if (readOnly.value) {
+    requestUnlock()
+    throw new Error('当前笔记已锁定')
+  }
+  if (file.size > MAX_ATTACHMENT_BYTES) throw new Error('文件超过 100 MiB 限制')
+  const org = session.currentOrg
+  if (!org) throw new Error('尚未选择组织')
+  const id = crypto.randomUUID()
+  const name = file.name || `图片-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.png`
+  const mime = file.type || mimeFromName(name)
+  const raw = new Uint8Array(await file.arrayBuffer())
+  const sealed = await sealAttachment(org, scope.value, id, bytesToB64(raw))
+  await uploadBlob(org.org_id, id, sealed)
+  const attachment: Attachment = {
+    id,
+    name,
+    size: file.size,
+    mime,
+    kind: kindOfAttachment({ name, mime }),
+  }
+  draft.attachments = [...(draft.attachments ?? []), attachment]
+  scheduleSave()
+  if (attachment.kind === 'image') void loadThumb(attachment)
+  return attachmentRef(id)
 }
 
 async function saveAttachmentToDisk(attachment: Attachment): Promise<void> {
@@ -300,18 +406,23 @@ async function downloadAttachment(attachment: Attachment) {
 async function removeAttachment(attachment: Attachment) {
   if (readOnly.value) return requestUnlock()
   draft.attachments = (draft.attachments ?? []).filter((a) => a.id !== attachment.id)
+  if (markdownRef.value) markdownRef.value.removeAttachment(attachment.id)
+  else draft.body = removeAttachmentRefs(draft.body, attachment.id)
   scheduleSave()
   const org = session.currentOrg
   if (!org) return
-  try {
-    await api.deleteBlob(org.org_id, attachment.id)
-  } catch {
-    // 服务端可能已被其他设备删除，忽略
+  // 冲突副本/其他条目仍引用同一附件时不能删除服务端密文
+  const usedElsewhere =
+    session.items.some((item) => item.item_id !== props.item.item_id && item.payload.includes(attachment.id)) ||
+    session.deletedItems.some((item) => item.item_id !== props.item.item_id && item.payload.includes(attachment.id))
+  if (!usedElsewhere) {
+    try {
+      await api.deleteBlob(org.org_id, attachment.id)
+    } catch {
+      // 服务端可能已被其他设备删除，忽略
+    }
   }
-  if (thumbs[attachment.id]) {
-    URL.revokeObjectURL(thumbs[attachment.id])
-    delete thumbs[attachment.id]
-  }
+  releaseAttachmentUrl(attachment.id)
 }
 
 async function remove() {
@@ -339,7 +450,10 @@ watch(
 onBeforeUnmount(() => {
   window.clearTimeout(timer)
   if (!saved.value) void flush()
-  for (const url of Object.values(thumbs)) URL.revokeObjectURL(url)
+  for (const pending of mediaUrls.values()) {
+    void pending.then((url) => URL.revokeObjectURL(url)).catch(() => undefined)
+  }
+  mediaUrls.clear()
 })
 </script>
 
@@ -451,42 +565,68 @@ onBeforeUnmount(() => {
     </div>
 
     <MarkdownEditor
+      ref="markdownRef"
       v-model="draft.body"
       :readonly="readOnly"
+      :attachments="draft.attachments ?? []"
+      :lookup-attachment="lookupAttachment"
+      :resolve-attachment="resolveAttachment"
+      :open-attachment="openAttachmentPreview"
+      :download-attachment="downloadAttachment"
+      :upload-image="uploadImageFile"
       @update:model-value="scheduleSave"
       @request-unlock="requestUnlock"
     />
 
     <div class="attach">
       <div class="attach-head">
-        <span>附件 {{ draft.attachments?.length ?? 0 }}</span>
-        <button class="attach-add" :disabled="attaching" @click="addAttachment">
-          {{ attaching ? '加密上传中…' : '＋ 添加附件' }}
-        </button>
+        <span>附件 {{ draft.attachments?.length ?? 0 }} · 支持图片/音频/视频/文档，正文内可插入</span>
+        <div class="attach-actions">
+          <button class="attach-add" :disabled="attaching" @click="addAttachment(true)">
+            {{ attaching ? '加密上传中…' : '＋ 插入文件' }}
+          </button>
+          <button class="attach-add secondary" :disabled="attaching" @click="addAttachment(false)">
+            添加附件
+          </button>
+        </div>
       </div>
 
       <div v-if="imageAttachments.length" class="thumbs">
-        <button
-          v-for="attachment in imageAttachments"
-          :key="attachment.id"
-          class="thumb"
-          :title="attachment.name"
-          @click="openZoom(attachment)"
-        >
-          <img v-if="thumbs[attachment.id]" :src="thumbs[attachment.id]" :alt="attachment.name" />
-          <span v-else class="thumb-loading">解密中…</span>
-        </button>
+        <div v-for="attachment in imageAttachments" :key="attachment.id" class="thumb-wrap">
+          <button class="thumb" :title="attachment.name" @click="openZoom(attachment)">
+            <img v-if="thumbs[attachment.id]" :src="thumbs[attachment.id]" :alt="attachment.name" />
+            <span v-else class="thumb-loading">解密中…</span>
+          </button>
+          <button
+            class="thumb-insert"
+            :class="{ done: insertedIds.has(attachment.id) }"
+            @click="insertAttachmentIntoBody(attachment)"
+          >
+            {{ insertedIds.has(attachment.id) ? '已插入' : '插入正文' }}
+          </button>
+        </div>
       </div>
 
       <div v-for="attachment in fileAttachments" :key="attachment.id" class="attach-row">
         <span class="attach-name">{{ attachment.name }}</span>
+        <span v-if="insertedIds.has(attachment.id)" class="attach-badge">已插入</span>
         <span class="attach-size">{{ formatSize(attachment.size) }}</span>
+        <button @click="insertAttachmentIntoBody(attachment)">插入正文</button>
+        <button @click="openAttachmentPreview(attachment)">预览</button>
         <button @click="downloadAttachment(attachment)">保存</button>
         <button class="attach-remove" @click="removeAttachment(attachment)">✕</button>
       </div>
 
       <p v-if="attachmentError" class="attach-error">{{ attachmentError }}</p>
     </div>
+
+    <FilePreviewDialog
+      v-if="previewAttachment"
+      :attachment="previewAttachment"
+      :resolve="resolveAttachment"
+      :download="downloadAttachment"
+      @close="previewAttachment = null"
+    />
 
     <ItemPermissions v-if="showAcl" :item="item" @close="showAcl = false" />
     <CommentPanel v-if="showComments" :item="item" @close="showComments = false" />
@@ -739,8 +879,16 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
   font-size: 12px;
   color: var(--text-faint);
+}
+
+.attach-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .attach-add {
@@ -750,6 +898,10 @@ onBeforeUnmount(() => {
   border-radius: 6px;
 }
 
+.attach-add.secondary {
+  color: var(--text-soft);
+}
+
 .attach-add:hover:not(:disabled) {
   background: var(--accent-soft);
 }
@@ -757,8 +909,16 @@ onBeforeUnmount(() => {
 .thumbs {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 10px;
   padding: 8px 0;
+}
+
+.thumb-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 88px;
 }
 
 .thumb {
@@ -771,6 +931,31 @@ onBeforeUnmount(() => {
   display: grid;
   place-items: center;
   padding: 0;
+}
+
+.thumb-insert {
+  font-size: 11px;
+  color: var(--accent);
+  padding: 2px 6px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+
+.thumb-insert:hover {
+  background: var(--accent-soft);
+}
+
+.thumb-insert.done {
+  color: var(--text-faint);
+}
+
+.attach-badge {
+  font-size: 10.5px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: 999px;
+  padding: 1px 7px;
+  flex-shrink: 0;
 }
 
 .thumb img {

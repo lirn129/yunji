@@ -42,11 +42,26 @@ export interface TodoEntry {
   assignee?: string | null
 }
 
+export type AttachmentKind =
+  | 'image'
+  | 'audio'
+  | 'video'
+  | 'pdf'
+  | 'text'
+  | 'doc'
+  | 'sheet'
+  | 'slide'
+  | 'file'
+
 export interface Attachment {
   id: string
   name: string
   size: number
   mime?: string
+  /** 可选缓存字段；缺省时按 mime/扩展名推导 */
+  kind?: AttachmentKind
+  width?: number
+  height?: number
 }
 
 export type ItemScope = 'org' | 'private'

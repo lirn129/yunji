@@ -1148,6 +1148,7 @@ pub fn run() {
             open_blob,
             seal_private_blob,
             open_private_blob,
+            upload_attachment_file,
             read_file,
             save_file,
             http_binary,
@@ -1310,6 +1311,60 @@ fn open_private_blob(blob_id: String, data: String, state: State<'_, AppState>) 
     let raw = crypto::b64_decode(&data)?;
     let plain = crypto::open_blob(&key, &blob_id, &raw)?;
     Ok(crypto::b64_encode(&plain))
+}
+
+/// 从本地路径加密并上传附件：加密和上传都在 Rust 侧完成，避免大文件在 WebView 中多次 Base64 拷贝。
+#[tauri::command]
+async fn upload_attachment_file(
+    path: String,
+    org_id: String,
+    blob_id: String,
+    scope: String,
+    omk: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<u64, String> {
+    let meta = std::fs::metadata(&path).map_err(|e| format!("读取文件信息失败: {e}"))?;
+    if meta.len() == 0 {
+        return Err("附件内容为空".into());
+    }
+    if meta.len() > 100 * 1024 * 1024 {
+        return Err("文件超过 100 MiB 限制".into());
+    }
+    if !org_id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+        return Err("非法组织 ID".into());
+    }
+    let bytes = std::fs::read(&path).map_err(|e| format!("读取文件失败: {e}"))?;
+    let key = if scope == "private" {
+        let keys = state.keys()?;
+        crypto::b64_encode(&keys.personal_key)
+    } else {
+        omk.ok_or_else(|| "缺少组织密钥".to_string())?
+    };
+    let sealed = crypto::seal_blob(&key, &blob_id, &bytes)?;
+
+    let (server, token) = {
+        let guard = state.tokens.lock().map_err(|_| "令牌锁损坏".to_string())?;
+        let t = guard.as_ref().ok_or_else(|| "未登录".to_string())?;
+        (t.server.clone(), t.access.clone())
+    };
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(300))
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))?;
+    let res = client
+        .post(format!("{server}/v1/orgs/{org_id}/blobs"))
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Content-Type", "application/octet-stream")
+        .header("X-Blob-Id", &blob_id)
+        .body(sealed)
+        .send()
+        .await
+        .map_err(|e| format!("附件上传失败: {e}"))?;
+    if !res.status().is_success() {
+        let status = res.status().as_u16();
+        return Err(format!("附件上传失败（{status}）"));
+    }
+    Ok(meta.len())
 }
 
 #[tauri::command]

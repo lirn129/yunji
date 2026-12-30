@@ -8,6 +8,8 @@ function leafText(node: ProseMirrorNode): string {
       return node.attrs.alt || node.attrs.title || ''
     case 'image-block':
       return node.attrs.caption || ''
+    case 'yunji-file':
+      return node.attrs.label || '附件'
     default:
       return ''
   }
