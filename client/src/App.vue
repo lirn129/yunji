@@ -32,6 +32,7 @@ import {
 import { useSession } from './stores/session'
 import { api, errorMessage, platform, serverUrl, setServerUrl } from './lib/api'
 import { loadActivity, type DecryptedActivity } from './lib/activity'
+import { humanSize } from './lib/attachments'
 import { exportArchive, exportPlaintext } from './lib/export'
 import { sortMembers } from './lib/members'
 import { notifyLocal } from './lib/reminders'
@@ -191,6 +192,7 @@ const confirmDelete = ref(false)
 const confirmPlain = ref(false)
 const backupMode = ref<'export' | 'import' | ''>('')
 const exporting = ref(false)
+const pruning = ref(false)
 const toast = ref('')
 
 const accountLabel = computed(() => {
@@ -700,6 +702,41 @@ async function exportPlain() {
     modalError.value = errorMessage(error)
   } finally {
     exporting.value = false
+  }
+}
+
+/** 管理员清理超过 7 天且未被任何可读条目引用的孤儿附件。 */
+async function pruneOrphanBlobs() {
+  const org = session.currentOrg
+  if (!org) return
+  if (!confirm(`清理你在组织「${org.name}」中上传、超过 7 天且未被引用的孤儿附件？\n请确保当前设备已完成同步；最近 7 天上传的附件和仍被引用的附件不会被删除。`)) return
+  pruning.value = true
+  modalError.value = ''
+  try {
+    await session.sync()
+    const active = await invoke<ItemRow[]>('item_list', { orgId: org.org_id })
+    if (active.some((item) => item.locked && !item.payload)) {
+      throw new Error('组织内存在未解锁的密码条目，无法确认附件引用，已取消清理')
+    }
+    const keep = new Set<string>()
+    const collect = (item: ItemRow) => {
+      if (!item.payload) throw new Error('存在本机无法解密的条目，已取消清理')
+      const parsed = JSON.parse(item.payload) as { attachments?: Array<{ id?: string }> }
+      for (const attachment of parsed.attachments ?? []) {
+        if (attachment?.id) keep.add(attachment.id)
+      }
+      for (const match of item.payload.matchAll(/yunji:\/\/file\/([0-9a-fA-F-]{36})/g)) keep.add(match[1])
+    }
+    for (const item of active) collect(item)
+    for (const item of session.deletedItems) {
+      try { collect(item) } catch { /* 回收站条目无法解析时忽略 */ }
+    }
+    const res = await api.pruneBlobs(org.org_id, Array.from(keep), 7)
+    flash(`已清理 ${res.data.deleted} 个孤儿附件，释放 ${humanSize(res.data.freedBytes)}`)
+  } catch (error) {
+    modalError.value = errorMessage(error)
+  } finally {
+    pruning.value = false
   }
 }
 
@@ -1884,6 +1921,9 @@ async function logout() {
     </button>
     <button class="submit secondary" :disabled="exporting" @click="importArchive">
       从归档导入为新组织
+    </button>
+    <button v-if="canManage" class="submit secondary" :disabled="pruning" @click="pruneOrphanBlobs">
+      {{ pruning ? '正在清理…' : '清理我上传的孤儿附件' }}
     </button>
     <p class="tip">
       明文导出会解密后写入你选择的目录；加密归档只有持有同一身份串的设备能打开。

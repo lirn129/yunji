@@ -2,6 +2,8 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace Yunji.Tests;
@@ -93,6 +95,46 @@ public class BlobTests(ApiFactory factory) : IClassFixture<ApiFactory>
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, upload2.StatusCode);
         var body = await upload2.Content.ReadAsStringAsync();
         Assert.Contains("quota_exceeded", body);
+    }
+
+    [Fact]
+    public async Task Blob_Prune_DeletesConfirmedOrphansOnly()
+    {
+        var (http, orgId) = await OwnerAsync();
+        var keepId = Guid.NewGuid().ToString();
+        var orphanId = Guid.NewGuid().ToString();
+        var keepUpload = await UploadAsync(http, orgId, keepId, new byte[64]);
+        var orphanUpload = await UploadAsync(http, orgId, orphanId, new byte[32]);
+        Assert.Equal(HttpStatusCode.Created, keepUpload.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, orphanUpload.StatusCode);
+
+        // 让两个 blob 都超过宽限期
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<Yunji.Data.YunjiDbContext>();
+            var old = DateTime.UtcNow.AddDays(-10);
+            await db.Blobs.Where(b => b.OrgId == orgId)
+                .ExecuteUpdateAsync(s => s.SetProperty(b => b.CreatedAt, old));
+        }
+
+        // 非成员 / 普通成员不能清理
+        var stranger = new TestIdentity();
+        var strangerHttp = await stranger.LoginAsync(factory);
+        var forbidden = await strangerHttp.PostAsJsonAsync(
+            $"/v1/orgs/{orgId}/blobs/prune", new { keep = new[] { keepId }, graceDays = 1 });
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+
+        var prune = await http.PostAsJsonAsync(
+            $"/v1/orgs/{orgId}/blobs/prune", new { keep = new[] { keepId }, graceDays = 1 });
+        Assert.Equal(HttpStatusCode.OK, prune.StatusCode);
+        using var doc = await prune.ReadJsonAsync();
+        Assert.Equal(1, doc.RootElement.GetProperty("deleted").GetInt32());
+        Assert.Equal(32, doc.RootElement.GetProperty("freedBytes").GetInt64());
+
+        var kept = await http.GetAsync($"/v1/orgs/{orgId}/blobs/{keepId}");
+        Assert.Equal(HttpStatusCode.OK, kept.StatusCode);
+        var gone = await http.GetAsync($"/v1/orgs/{orgId}/blobs/{orphanId}");
+        Assert.Equal(HttpStatusCode.NotFound, gone.StatusCode);
     }
 
     [Fact]

@@ -310,6 +310,11 @@ export const api = {
     request(`/v1/orgs/${orgId}/blobs/${blobId}`, { method: 'DELETE' }),
   storage: (orgId: string) =>
     request<{ used: number; quota: number; blobCount: number }>(`/v1/orgs/${orgId}/storage`),
+  pruneBlobs: (orgId: string, keep: string[], graceDays = 7) =>
+    request<{ deleted: number; freedBytes: number; kept: number }>(`/v1/orgs/${orgId}/blobs/prune`, {
+      method: 'POST',
+      body: { keep, graceDays },
+    }),
   transferOwner: (orgId: string, accountId: string) =>
     request<{ ownerId: string; myRole: string; targetRole: string }>(`/v1/orgs/${orgId}/transfer-owner`, {
       method: 'POST',

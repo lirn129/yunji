@@ -12,6 +12,7 @@ public static class BlobEndpoints
     {
         group.MapPost("/orgs/{orgId}/blobs", UploadAsync).RequireAuthorization();
         group.MapGet("/orgs/{orgId}/storage", StorageAsync).RequireAuthorization();
+        group.MapPost("/orgs/{orgId}/blobs/prune", PruneAsync).RequireAuthorization();
         group.MapMethods("/orgs/{orgId}/blobs/{blobId}", ["HEAD"], HeadAsync).RequireAuthorization();
         group.MapGet("/orgs/{orgId}/blobs/{blobId}", DownloadAsync).RequireAuthorization();
         group.MapDelete("/orgs/{orgId}/blobs/{blobId}", DeleteAsync).RequireAuthorization();
@@ -106,6 +107,48 @@ public static class BlobEndpoints
         await db.SaveChangesAsync(ct);
 
         return Results.Json(new { blobId, size = total, sha256 = Convert.ToBase64String(digest) }, statusCode: 201);
+    }
+
+    public record PruneRequest(List<string>? Keep, int? GraceDays);
+
+    /// <summary>
+    /// 客户端确认的孤儿附件回收：管理员提交当前可解密条目的附件 ID 完整集合，
+    /// 服务端仅删除超过宽限期且不在保留集合中的密文 blob。
+    /// </summary>
+    private static async Task<IResult> PruneAsync(
+        string orgId, PruneRequest req, YunjiOptions options, YunjiDbContext db, HttpContext ctx, CancellationToken ct)
+    {
+        var me = await db.FindMembershipAsync(orgId, ctx.User.AccountId());
+        if (me is null) return ApiError.Forbidden("不是该组织成员");
+        if (!OrgRoles.CanManage(me.Role)) return ApiError.Forbidden("只有创建者或管理员可以清理附件");
+
+        var graceDays = Math.Clamp(req.GraceDays ?? 7, 1, 90);
+        var cutoff = DateTime.UtcNow.AddDays(-graceDays);
+        var keep = new HashSet<string>(req.Keep ?? []);
+
+        // 只清理当前管理员自己上传的 blob，避免误删其他成员私有条目引用的附件
+        var accountId = ctx.User.AccountId();
+        var candidates = await db.Blobs
+            .Where(b => b.OrgId == orgId && b.CreatedBy == accountId && b.CreatedAt < cutoff)
+            .ToListAsync(ct);
+        var deleted = 0;
+        long freed = 0;
+        foreach (var blob in candidates)
+        {
+            if (keep.Contains(blob.BlobId)) continue;
+            db.Blobs.Remove(blob);
+            deleted += 1;
+            freed += blob.Size;
+            try
+            {
+                var path = SafePath(options.BlobRoot, orgId, blob.BlobId);
+                if (File.Exists(path)) File.Delete(path);
+            }
+            catch (FormatException) { }
+            catch (IOException) { /* 文件被占用，下次清理数据库记录即可 */ }
+        }
+        if (deleted > 0) await db.SaveChangesAsync(ct);
+        return Results.Json(new { deleted, freedBytes = freed, kept = candidates.Count - deleted });
     }
 
     private static async Task<IResult> StorageAsync(string orgId, YunjiOptions options, YunjiDbContext db, HttpContext ctx, CancellationToken ct)
