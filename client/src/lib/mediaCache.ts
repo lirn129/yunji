@@ -1,7 +1,9 @@
-import { downloadBlob } from './api'
+import { invoke } from '@tauri-apps/api/core'
+import { downloadBlob, platform } from './api'
 import { b64ToBlobUrl, mimeFromName } from './files'
 import { openAttachment } from './blobCrypto'
 import { kindOfAttachment } from './attachments'
+import { omkChain } from './orgkeys'
 import type { Attachment, ItemScope, OrgRow } from './types'
 
 interface CacheEntry {
@@ -17,7 +19,17 @@ const cache = new Map<string, CacheEntry>()
 const keyOf = (orgId: string, attachmentId: string) => `${orgId}:${attachmentId}`
 
 function revokeEntry(entry: CacheEntry) {
-  void entry.full.then((url) => URL.revokeObjectURL(url)).catch(() => undefined)
+  void entry.full
+    .then((url) => {
+      if (url.startsWith('blob:')) URL.revokeObjectURL(url)
+    })
+    .catch(() => undefined)
+}
+
+function mediaStreamUrl(streamId: string): string {
+  const p = platform()
+  const base = p === 'windows' || p === 'android' ? 'http://yunji-media.localhost' : 'yunji-media://localhost'
+  return `${base}/${streamId}`
 }
 
 function trimCache() {
@@ -31,9 +43,27 @@ function trimCache() {
 }
 
 async function loadFull(org: OrgRow, scope: ItemScope, attachment: Attachment): Promise<string> {
+  const kind = attachment.kind ?? kindOfAttachment(attachment)
+  const mime = attachment.mime || mimeFromName(attachment.name)
+  // 音频/视频走自定义协议按需解密 + Range，支持大文件流式播放
+  if ((kind === 'audio' || kind === 'video') && typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+    try {
+      const streamId = await invoke<string>('register_attachment_stream', {
+        blobId: attachment.id,
+        orgId: org.org_id,
+        scope,
+        format: attachment.format ?? null,
+        mime,
+        omkChain: omkChain(org),
+      })
+      return mediaStreamUrl(streamId)
+    } catch {
+      // 回退到内存 Blob URL
+    }
+  }
   const sealed = await downloadBlob(org.org_id, attachment.id)
   const plain = await openAttachment(org, scope, attachment.id, sealed, attachment.format)
-  return b64ToBlobUrl(plain, attachment.mime || mimeFromName(attachment.name))
+  return b64ToBlobUrl(plain, mime)
 }
 
 function ensureEntry(org: OrgRow, scope: ItemScope, attachment: Attachment): CacheEntry {

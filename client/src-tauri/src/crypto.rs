@@ -347,7 +347,19 @@ pub fn open_blob(omk_b64: &str, blob_id: &str, sealed: &[u8]) -> Result<Vec<u8>,
 
 pub const BLOB_CHUNK_MAGIC: &[u8; 4] = b"YJC1";
 pub const BLOB_CHUNK_SIZE: usize = 4 * 1024 * 1024;
-const BLOB_CHUNK_TAG_LEN: usize = 12 + 16;
+pub const BLOB_CHUNK_TAG_LEN: usize = 12 + 16;
+
+/// 解密单个分块（用于流式按需解密）。
+pub fn decrypt_blob_chunk(
+    omk_b64: &str,
+    blob_id: &str,
+    index: u32,
+    sealed: &[u8],
+) -> Result<Vec<u8>, String> {
+    let omk = b64_decode(omk_b64)?;
+    let key = subkey(&omk, "blob")?;
+    aes_decrypt(&key, sealed, &blob_chunk_aad(blob_id, index))
+}
 
 fn blob_chunk_aad(blob_id: &str, index: u32) -> Vec<u8> {
     format!("{blob_id}#chunk#{index}").into_bytes()
@@ -375,8 +387,6 @@ pub fn open_blob_chunked(omk_b64: &str, blob_id: &str, sealed: &[u8]) -> Result<
     if sealed.len() < 4 || &sealed[..4] != BLOB_CHUNK_MAGIC {
         return Err("不是分块加密格式".into());
     }
-    let omk = b64_decode(omk_b64)?;
-    let key = subkey(&omk, "blob")?;
     let body = &sealed[4..];
     let mut out = Vec::with_capacity(body.len());
     let mut offset = 0usize;
@@ -391,7 +401,7 @@ pub fn open_blob_chunked(omk_b64: &str, blob_id: &str, sealed: &[u8]) -> Result<
         if take < BLOB_CHUNK_TAG_LEN {
             return Err("分块密文长度损坏".into());
         }
-        let plain = aes_decrypt(&key, &body[offset..offset + take], &blob_chunk_aad(blob_id, index))?;
+        let plain = decrypt_blob_chunk(omk_b64, blob_id, index, &body[offset..offset + take])?;
         out.extend_from_slice(&plain);
         offset += take;
         index += 1;

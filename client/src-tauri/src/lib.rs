@@ -18,8 +18,19 @@ pub struct AppState {
     tokens: Mutex<Option<SessionTokens>>,
     /// 进行中的附件上传取消标记（按 blobId）
     uploads: Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>,
+    /// 流式播放的媒体流注册表（随机 streamId -> 解密信息）
+    media_streams: Mutex<std::collections::HashMap<String, MediaStream>>,
     /// 关闭窗口时隐藏到托盘而不是退出（桌面端）
     close_to_tray: Mutex<bool>,
+}
+
+#[derive(Clone)]
+struct MediaStream {
+    org_id: String,
+    blob_id: String,
+    mime: String,
+    chunked: bool,
+    keys: Vec<String>,
 }
 
 #[derive(serde::Serialize, Clone)]
@@ -1004,6 +1015,17 @@ pub fn run() {
         }));
     }
 
+    builder = builder.register_asynchronous_uri_scheme_protocol(
+        "yunji-media",
+        |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let response = serve_media_request(app, request).await;
+                responder.respond(response);
+            });
+        },
+    );
+
     builder = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -1057,6 +1079,7 @@ pub fn run() {
                 item_keys: Mutex::new(std::collections::HashMap::new()),
                 tokens: Mutex::new(None),
                 uploads: Mutex::new(std::collections::HashMap::new()),
+                media_streams: Mutex::new(std::collections::HashMap::new()),
                 close_to_tray: Mutex::new(true),
             };
 
@@ -1179,6 +1202,7 @@ pub fn run() {
             open_private_chunked_blob,
             seal_chunked_blob,
             seal_private_chunked_blob,
+            register_attachment_stream,
             upload_attachment_file,
             cancel_attachment_upload,
             read_file,
@@ -1373,6 +1397,354 @@ fn seal_private_chunked_blob(blob_id: String, data: String, state: State<'_, App
     let key = crypto::b64_encode(&keys.personal_key);
     let raw = crypto::b64_decode(&data)?;
     Ok(crypto::b64_encode(&crypto::seal_blob_chunked(&key, &blob_id, &raw)?))
+}
+
+#[tauri::command]
+fn register_attachment_stream(
+    blob_id: String,
+    org_id: String,
+    scope: String,
+    format: Option<String>,
+    mime: String,
+    omk_chain: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let mut keys = omk_chain;
+    if let Ok(k) = state.keys() {
+        let personal = crypto::b64_encode(&k.personal_key);
+        if scope == "private" {
+            keys.insert(0, personal);
+        } else if !keys.contains(&personal) {
+            keys.push(personal);
+        }
+    }
+    if keys.is_empty() {
+        return Err("缺少解密密钥".into());
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut map = state
+        .media_streams
+        .lock()
+        .map_err(|_| "媒体流锁损坏".to_string())?;
+    if map.len() >= 256 {
+        if let Some(first) = map.keys().next().cloned() {
+            map.remove(&first);
+        }
+    }
+    map.insert(
+        id.clone(),
+        MediaStream {
+            org_id,
+            blob_id,
+            mime: if mime.trim().is_empty() {
+                "application/octet-stream".into()
+            } else {
+                mime
+            },
+            chunked: format.as_deref() == Some("chunked"),
+            keys,
+        },
+    );
+    Ok(id)
+}
+
+fn parse_byte_range(header: Option<&str>, total: u64) -> Result<(u64, u64, bool), String> {
+    if total == 0 {
+        return Ok((0, 0, false));
+    }
+    let Some(header) = header else {
+        return Ok((0, total - 1, false));
+    };
+    let rest = header
+        .trim()
+        .strip_prefix("bytes=")
+        .ok_or_else(|| "不支持的 Range 格式".to_string())?;
+    let first = rest.split(',').next().unwrap_or(rest);
+    let (a, b) = first.split_once('-').ok_or_else(|| "Range 缺少 -".to_string())?;
+    let start = if a.trim().is_empty() {
+        let suffix = b.trim().parse::<u64>().map_err(|_| "Range 无效".to_string())?;
+        total.saturating_sub(suffix)
+    } else {
+        a.trim().parse::<u64>().map_err(|_| "Range 无效".to_string())?
+    };
+    let end = if b.trim().is_empty() {
+        total - 1
+    } else {
+        b.trim()
+            .parse::<u64>()
+            .map_err(|_| "Range 无效".to_string())?
+            .min(total - 1)
+    };
+    if start >= total || start > end {
+        return Err("Range 超出范围".into());
+    }
+    Ok((start, end, true))
+}
+
+fn media_response(
+    data: Vec<u8>,
+    mime: &str,
+    ranged: bool,
+    start: u64,
+    end: u64,
+    total: u64,
+) -> http::Response<Vec<u8>> {
+    let mut builder = http::Response::builder()
+        .status(if ranged { 206 } else { 200 })
+        .header("Content-Type", mime)
+        .header("Accept-Ranges", "bytes")
+        .header("Cache-Control", "private, max-age=300")
+        .header("Content-Length", data.len().to_string());
+    if ranged {
+        builder = builder.header("Content-Range", format!("bytes {start}-{end}/{total}"));
+    }
+    builder.body(data).unwrap_or_else(|_| http::Response::new(Vec::new()))
+}
+
+async fn serve_media_request(
+    app: tauri::AppHandle,
+    request: http::Request<Vec<u8>>,
+) -> http::Response<Vec<u8>> {
+    let stream_id = request.uri().path().trim_start_matches('/').to_string();
+    let (stream, server, token) = {
+        let state = app.state::<AppState>();
+        let stream = state
+            .media_streams
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&stream_id).cloned());
+        let tokens = state.tokens.lock().ok().and_then(|guard| guard.clone());
+        match (stream, tokens) {
+            (Some(s), Some(t)) => (s, t.server, t.access),
+            _ => {
+                return http::Response::builder()
+                    .status(404)
+                    .body(b"stream not found".to_vec())
+                    .unwrap();
+            }
+        }
+    };
+    let range_header = request
+        .headers()
+        .get("range")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let url = format!("{}/v1/orgs/{}/blobs/{}", server, stream.org_id, stream.blob_id);
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return http::Response::builder()
+                .status(500)
+                .body(format!("client error: {e}").into_bytes())
+                .unwrap();
+        }
+    };
+
+    if stream.chunked {
+        let head = match client
+            .head(&url)
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                return http::Response::builder()
+                    .status(502)
+                    .body(format!("上游请求失败: {e}").into_bytes())
+                    .unwrap();
+            }
+        };
+        let total_cipher = head
+            .headers()
+            .get("x-blob-size")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+        let chunk_cipher = (crypto::BLOB_CHUNK_SIZE + crypto::BLOB_CHUNK_TAG_LEN) as u64;
+        if total_cipher <= 4 {
+            return http::Response::builder()
+                .status(500)
+                .body(b"invalid chunked blob".to_vec())
+                .unwrap();
+        }
+        let body_len = total_cipher - 4;
+        let chunks = body_len.div_ceil(chunk_cipher);
+        let plain_total = body_len.saturating_sub(chunks * crypto::BLOB_CHUNK_TAG_LEN as u64);
+        let (start, end, ranged) = match parse_byte_range(range_header.as_deref(), plain_total) {
+            Ok(v) => v,
+            Err(msg) => {
+                return http::Response::builder()
+                    .status(416)
+                    .body(msg.into_bytes())
+                    .unwrap();
+            }
+        };
+        let chunk_size = crypto::BLOB_CHUNK_SIZE as u64;
+        let start_chunk = start / chunk_size;
+        let end_chunk = end / chunk_size;
+        let cipher_start = 4 + start_chunk * chunk_cipher;
+        let cipher_end_excl = (4 + (end_chunk + 1) * chunk_cipher).min(total_cipher);
+        let get = match client
+            .get(&url)
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Range", format!("bytes={cipher_start}-{}", cipher_end_excl - 1))
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                return http::Response::builder()
+                    .status(502)
+                    .body(format!("上游请求失败: {e}").into_bytes())
+                    .unwrap();
+            }
+        };
+        let status = get.status();
+        if !status.is_success() {
+            return http::Response::builder()
+                .status(502)
+                .body(format!("上游返回 {status}").into_bytes())
+                .unwrap();
+        }
+        let fetched = match get.bytes().await {
+            Ok(b) => b,
+            Err(e) => {
+                return http::Response::builder()
+                    .status(502)
+                    .body(format!("读取上游失败: {e}").into_bytes())
+                    .unwrap();
+            }
+        };
+        let fetched = if status.as_u16() == 200 && fetched.len() as u64 >= cipher_end_excl {
+            fetched
+                .slice(cipher_start as usize..cipher_end_excl as usize)
+        } else {
+            fetched
+        };
+        let mut plains: Vec<u8> = Vec::new();
+        let mut offset = 0usize;
+        for index in start_chunk..=end_chunk {
+            let chunk_len = if index + 1 == chunks {
+                (body_len - index * chunk_cipher) as usize
+            } else {
+                chunk_cipher as usize
+            };
+            if offset + chunk_len > fetched.len() {
+                return http::Response::builder()
+                    .status(502)
+                    .body(b"chunk fetch truncated".to_vec())
+                    .unwrap();
+            }
+            let cipher_chunk = &fetched[offset..offset + chunk_len];
+            let mut plain_chunk: Option<Vec<u8>> = None;
+            for key in &stream.keys {
+                if let Ok(p) = crypto::decrypt_blob_chunk(
+                    key,
+                    &stream.blob_id,
+                    index as u32,
+                    cipher_chunk,
+                ) {
+                    plain_chunk = Some(p);
+                    break;
+                }
+            }
+            let Some(plain_chunk) = plain_chunk else {
+                return http::Response::builder()
+                    .status(500)
+                    .body(b"chunk decrypt failed".to_vec())
+                    .unwrap();
+            };
+            plains.extend_from_slice(&plain_chunk);
+            offset += chunk_len;
+        }
+        let base = start_chunk * chunk_size;
+        let from = (start - base) as usize;
+        let to = (end - base + 1) as usize;
+        if to > plains.len() {
+            return http::Response::builder()
+                .status(500)
+                .body(b"plain range out of bounds".to_vec())
+                .unwrap();
+        }
+        return media_response(
+            plains[from..to].to_vec(),
+            &stream.mime,
+            ranged,
+            start,
+            end,
+            plain_total,
+        );
+    }
+
+    // 旧版整段 AES-GCM：整段解密后按 Range 切片
+    let get = match client
+        .get(&url)
+        .header("Authorization", format!("Bearer {token}"))
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            return http::Response::builder()
+                .status(502)
+                .body(format!("上游请求失败: {e}").into_bytes())
+                .unwrap();
+        }
+    };
+    if !get.status().is_success() {
+        return http::Response::builder()
+            .status(502)
+            .body(b"upstream failed".to_vec())
+            .unwrap();
+    }
+    let sealed = match get.bytes().await {
+        Ok(b) => b,
+        Err(e) => {
+            return http::Response::builder()
+                .status(502)
+                .body(format!("读取上游失败: {e}").into_bytes())
+                .unwrap();
+        }
+    };
+    let mut plain: Option<Vec<u8>> = None;
+    for key in &stream.keys {
+        if let Ok(p) = crypto::open_blob(key, &stream.blob_id, &sealed) {
+            plain = Some(p);
+            break;
+        }
+        if let Ok(p) = crypto::open_blob_chunked(key, &stream.blob_id, &sealed) {
+            plain = Some(p);
+            break;
+        }
+    }
+    let Some(plain) = plain else {
+        return http::Response::builder()
+            .status(500)
+            .body(b"decrypt failed".to_vec())
+            .unwrap();
+    };
+    let total = plain.len() as u64;
+    let (start, end, ranged) = match parse_byte_range(range_header.as_deref(), total) {
+        Ok(v) => v,
+        Err(msg) => {
+            return http::Response::builder()
+                .status(416)
+                .body(msg.into_bytes())
+                .unwrap();
+        }
+    };
+    media_response(
+        plain[start as usize..=end as usize].to_vec(),
+        &stream.mime,
+        ranged,
+        start,
+        end,
+        total,
+    )
 }
 
 #[tauri::command]
@@ -1757,6 +2129,7 @@ mod account_profile_tests {
             item_keys: Mutex::new(std::collections::HashMap::new()),
             tokens: Mutex::new(None),
             uploads: Mutex::new(std::collections::HashMap::new()),
+            media_streams: Mutex::new(std::collections::HashMap::new()),
             close_to_tray: Mutex::new(true),
         };
         (state, dir)
