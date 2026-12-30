@@ -16,6 +16,18 @@ public class Account
     public ICollection<Device> Devices { get; set; } = [];
 }
 
+/// <summary>移动端推送订阅：记录设备推送 token，供 FCM/APNs/UnifiedPush 投递使用。</summary>
+public class PushSubscription
+{
+    public string AccountId { get; set; } = string.Empty;
+    public string DeviceId { get; set; } = string.Empty;
+    public string Provider { get; set; } = "fcm";
+    public string Platform { get; set; } = "unknown";
+    public string Token { get; set; } = string.Empty;
+    public DateTime CreatedAt { get; set; }
+    public DateTime UpdatedAt { get; set; }
+}
+
 public class AuthChallenge
 {
     public string Id { get; set; } = string.Empty;

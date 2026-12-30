@@ -39,6 +39,55 @@ public class AuthFlowTests(ApiFactory factory) : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task PushSubscription_RegisterListDelete()
+    {
+        var identity = new TestIdentity();
+        var http = await identity.LoginAsync(factory);
+
+        var put = await http.PutAsJsonAsync($"/v1/me/push/{identity.DeviceId}", new
+        {
+            token = "fcm-token-abc",
+            provider = "fcm",
+        });
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+        using (var doc = await put.ReadJsonAsync())
+        {
+            Assert.Equal(identity.DeviceId, doc.RootElement.GetProperty("deviceId").GetString());
+            Assert.False(doc.RootElement.TryGetProperty("token", out _));
+        }
+
+        var list = await http.GetAsync("/v1/me/push");
+        Assert.Equal(HttpStatusCode.OK, list.StatusCode);
+        using (var doc = await list.ReadJsonAsync())
+        {
+            var items = doc.RootElement.EnumerateArray().ToList();
+            Assert.Single(items);
+            Assert.Equal("fcm", items[0].GetProperty("provider").GetString());
+            Assert.False(items[0].TryGetProperty("token", out _));
+        }
+
+        // 无效 provider / 空 token 拒绝
+        var badProvider = await http.PutAsJsonAsync($"/v1/me/push/{identity.DeviceId}", new { token = "x", provider = "sms" });
+        Assert.Equal(HttpStatusCode.BadRequest, badProvider.StatusCode);
+        var emptyToken = await http.PutAsJsonAsync($"/v1/me/push/{identity.DeviceId}", new { token = " " });
+        Assert.Equal(HttpStatusCode.BadRequest, emptyToken.StatusCode);
+
+        // 撤销设备会删除推送订阅
+        var second = new TestIdentity();
+        var secondHttp = await second.LoginAsync(factory);
+        var putSecond = await secondHttp.PutAsJsonAsync($"/v1/me/push/{second.DeviceId}", new { token = "tok-2" });
+        Assert.Equal(HttpStatusCode.OK, putSecond.StatusCode);
+        var revoke = await secondHttp.DeleteAsync($"/v1/me/devices/{second.DeviceId}");
+        Assert.Equal(HttpStatusCode.BadRequest, revoke.StatusCode); // 不能撤销当前设备
+
+        var del = await http.DeleteAsync($"/v1/me/push/{identity.DeviceId}");
+        Assert.Equal(HttpStatusCode.NoContent, del.StatusCode);
+        var listAfter = await http.GetAsync("/v1/me/push");
+        using (var doc = await listAfter.ReadJsonAsync())
+            Assert.Empty(doc.RootElement.EnumerateArray());
+    }
+
+    [Fact]
     public async Task Challenge_EncKeyUpdateRequiresValidSignature()
     {
         var identity = new TestIdentity();

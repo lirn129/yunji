@@ -125,6 +125,7 @@ public static class AuthEndpoints
 
         // 旧身份的密钥环、刷新令牌与设备全部失效
         await db.AccountKeyrings.Where(k => k.AccountId == oldAccountId).ExecuteDeleteAsync(ct);
+        await db.PushSubscriptions.Where(p => p.AccountId == oldAccountId).ExecuteDeleteAsync(ct);
         var tokens = await db.RefreshTokens.Where(t => t.AccountId == oldAccountId && !t.Revoked).ToListAsync(ct);
         foreach (var token in tokens) token.Revoked = true;
         var devices = await db.Devices.Where(d => d.AccountId == oldAccountId).ToListAsync(ct);
@@ -196,6 +197,7 @@ public static class AuthEndpoints
             comment.Ciphertext = [];
         }
 
+        await db.PushSubscriptions.Where(p => p.AccountId == accountId).ExecuteDeleteAsync(ct);
         await db.RefreshTokens.Where(t => t.AccountId == accountId).ExecuteDeleteAsync(ct);
         await db.Devices.Where(d => d.AccountId == accountId).ExecuteDeleteAsync(ct);
         await db.Accounts.Where(a => a.Id == accountId).ExecuteDeleteAsync(ct);
@@ -509,6 +511,7 @@ public static class AuthEndpoints
         if (device is null) return ApiError.NotFound("设备不存在");
 
         device.Revoked = true;
+        await db.PushSubscriptions.Where(p => p.AccountId == accountId && p.DeviceId == deviceId).ExecuteDeleteAsync(ct);
         var tokens = await db.RefreshTokens.Where(t => t.DeviceId == deviceId && !t.Revoked).ToListAsync(ct);
         foreach (var t in tokens) t.Revoked = true;
         await db.SaveChangesAsync(ct);

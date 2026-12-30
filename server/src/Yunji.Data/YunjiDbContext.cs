@@ -7,6 +7,7 @@ public class YunjiDbContext(DbContextOptions<YunjiDbContext> options) : DbContex
 {
     public DbSet<Account> Accounts => Set<Account>();
     public DbSet<AuthChallenge> AuthChallenges => Set<AuthChallenge>();
+    public DbSet<PushSubscription> PushSubscriptions => Set<PushSubscription>();
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
     public DbSet<Device> Devices => Set<Device>();
     public DbSet<Organization> Orgs => Set<Organization>();
@@ -34,6 +35,20 @@ public class YunjiDbContext(DbContextOptions<YunjiDbContext> options) : DbContex
             e.Property(x => x.DisplayName).HasColumnName("display_name").HasMaxLength(64);
             e.Property(x => x.CreatedAt).HasColumnName("created_at");
             e.Property(x => x.LastSeenAt).HasColumnName("last_seen_at");
+        });
+
+        b.Entity<PushSubscription>(e =>
+        {
+            e.ToTable("push_subscriptions");
+            e.HasKey(x => new { x.AccountId, x.DeviceId });
+            e.Property(x => x.AccountId).HasColumnName("account_id").HasMaxLength(64);
+            e.Property(x => x.DeviceId).HasColumnName("device_id").HasMaxLength(64);
+            e.Property(x => x.Provider).HasColumnName("provider").HasMaxLength(16);
+            e.Property(x => x.Platform).HasColumnName("platform").HasMaxLength(16);
+            e.Property(x => x.Token).HasColumnName("token").HasMaxLength(4096).IsRequired();
+            e.Property(x => x.CreatedAt).HasColumnName("created_at");
+            e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+            e.HasIndex(x => x.DeviceId);
         });
 
         b.Entity<AuthChallenge>(e =>

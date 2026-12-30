@@ -108,6 +108,7 @@ app.MapGet("/healthz", async (YunjiDbContext db) =>
 
 var v1 = app.MapGroup("/v1");
 v1.MapAuthEndpoints();
+v1.MapPushEndpoints();
 v1.MapOrgEndpoints();
 v1.MapOrgRotationEndpoints();
 v1.MapActivityEndpoints();

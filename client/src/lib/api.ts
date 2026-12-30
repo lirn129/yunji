@@ -268,6 +268,14 @@ export const api = {
   revokeInvite: (orgId: string, inviteId: string) =>
     request(`/v1/orgs/${orgId}/invites/${inviteId}`, { method: 'DELETE' }),
   revokeDevice: (deviceId: string) => request(`/v1/me/devices/${deviceId}`, { method: 'DELETE' }),
+  putPushSubscription: (deviceId: string, body: { token: string; provider?: 'fcm' | 'apns' | 'unified'; platform?: string }) =>
+    request<{ deviceId: string; provider: string; platform: string; updatedAt: string }>(`/v1/me/push/${deviceId}`, {
+      method: 'PUT',
+      body,
+    }),
+  listPushSubscriptions: () =>
+    request<Array<{ deviceId: string; provider: string; platform: string; updatedAt: string }>>('/v1/me/push'),
+  deletePushSubscription: (deviceId: string) => request(`/v1/me/push/${deviceId}`, { method: 'DELETE' }),
   getAcl: (orgId: string, itemId: string) =>
     request<import('./types').AclInfo>(`/v1/orgs/${orgId}/items/${itemId}/acl`),
   putAcl: (orgId: string, itemId: string, rules: import('./types').AclRule[]) =>

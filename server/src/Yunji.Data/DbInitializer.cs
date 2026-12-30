@@ -73,6 +73,19 @@ public static class DbInitializer
             )
             """,
             "CREATE INDEX IF NOT EXISTS ix_item_comments_org_item_created ON item_comments(org_id, item_id, created_at)",
+            """
+            CREATE TABLE IF NOT EXISTS push_subscriptions(
+                account_id  TEXT NOT NULL,
+                device_id   TEXT NOT NULL,
+                provider    TEXT NOT NULL,
+                platform    TEXT NOT NULL,
+                token       TEXT NOT NULL,
+                created_at  TEXT NOT NULL,
+                updated_at  TEXT NOT NULL,
+                PRIMARY KEY (account_id, device_id)
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS ix_push_subscriptions_device_id ON push_subscriptions(device_id)",
         ];
 
         foreach (var sql in statements)
